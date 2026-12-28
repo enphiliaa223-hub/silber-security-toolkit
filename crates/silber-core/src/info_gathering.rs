@@ -32,7 +32,7 @@ impl SecurityModule for InformationGatheringModule {
             id: ModuleId::InformationGathering,
             name: "Information Gathering",
             summary: "Passive DNS records and IP classification",
-            status: ModuleStatus::Ready,
+            status: ModuleStatus::Partial,
         }
     }
 

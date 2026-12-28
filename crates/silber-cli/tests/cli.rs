@@ -243,7 +243,9 @@ fn status_lists_implemented_modules_as_ready_and_others_pending() {
     assert!(text.contains("System Security (Ready)"));
     assert!(text.contains("Web Security (Ready)"));
     assert!(text.contains("Network Security (Ready)"));
-    assert!(text.contains("Information Gathering (Ready)"));
+    assert!(text.contains("Information Gathering (Partial)"));
+    assert!(text.contains("Vulnerability Assessment (PendingImplementation)"));
+    assert!(text.contains("Security Learning Lab (PendingImplementation)"));
 }
 
 #[test]

@@ -13,5 +13,6 @@
   - `silber-tui`: 3 passed
 - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (exit code 0)
 
-## Phase 2D
-- 57 tests passed. cargo fmt/clippy/check all pass (Windows).
+## Current verification
+- Independent workspace run: **56 tests passed**, 0 failed (Windows x86_64).
+- Earlier reports claiming 57 tests or an inaccurate module Ready count are superseded by this result.

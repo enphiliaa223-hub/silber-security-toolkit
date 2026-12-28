@@ -27,7 +27,7 @@ impl SecurityModule for LearningLabModule {
             id: ModuleId::LearningLab,
             name: "Security Learning Lab",
             summary: "Defensive cybersecurity lessons",
-            status: ModuleStatus::Ready,
+            status: ModuleStatus::PendingImplementation,
         }
     }
     fn execute(&self, _target: &str) -> Result<String> {

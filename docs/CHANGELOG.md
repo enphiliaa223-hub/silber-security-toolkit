@@ -15,9 +15,9 @@
 
 ## Phase 2D — Information Gathering
 - Added info_gathering module: DNS resolution, IP classification, host validation.
-- Registered InformationGatheringModule in ModuleRegistry (status Ready).
-- TUI/CLI status reflects Ready.
+- Registered InformationGatheringModule in ModuleRegistry (status Partial).
+- CLI and TUI integration remain incomplete.
 
 ## Phase 2G — Integration & Stabilization
-- All six modules registered and Ready.
-- Quality gates verified (Windows).
+- All six modules remain registered.
+- Readiness metadata distinguishes Ready, Partial, and PendingImplementation modules.

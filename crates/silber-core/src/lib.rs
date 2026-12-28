@@ -21,6 +21,7 @@ use web::WebSecurityModule;
 #[serde(rename_all = "snake_case")]
 pub enum ModuleStatus {
     Ready,
+    Partial,
     PendingImplementation,
 }
 
@@ -85,19 +86,16 @@ mod tests {
         let list = registry.list();
         assert_eq!(list.len(), 6);
         for m in &list {
-            if matches!(
-                m.id,
-                ModuleId::SystemSecurity
-                    | ModuleId::WebSecurity
-                    | ModuleId::NetworkSecurity
-                    | ModuleId::InformationGathering
-                    | ModuleId::VulnerabilityAssessment
-                    | ModuleId::LearningLab
-            ) {
-                assert_eq!(m.status, ModuleStatus::Ready);
-            } else {
-                assert_eq!(m.status, ModuleStatus::PendingImplementation);
-            }
+            let expected = match m.id {
+                ModuleId::SystemSecurity | ModuleId::WebSecurity | ModuleId::NetworkSecurity => {
+                    ModuleStatus::Ready
+                }
+                ModuleId::InformationGathering => ModuleStatus::Partial,
+                ModuleId::VulnerabilityAssessment | ModuleId::LearningLab => {
+                    ModuleStatus::PendingImplementation
+                }
+            };
+            assert_eq!(m.status, expected);
         }
 
         let web = registry.get(ModuleId::WebSecurity).expect("web module");
@@ -115,7 +113,7 @@ mod tests {
         let info = registry
             .get(ModuleId::InformationGathering)
             .expect("info gathering module");
-        assert_eq!(info.descriptor().status, ModuleStatus::Ready);
+        assert_eq!(info.descriptor().status, ModuleStatus::Partial);
         let err = info.execute("").unwrap_err();
         assert!(matches!(err, SilberError::Validation(_)));
 

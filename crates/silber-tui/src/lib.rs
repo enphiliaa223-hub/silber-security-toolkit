@@ -341,6 +341,16 @@ fn handle_menu_selection(
             *screen = start_system_audit(mode);
             *status_msg = "Running read-only System Security audit...".to_string();
         }
+        "04" => {
+            *screen = Screen::Results {
+                title: "Information Gathering (Partial)".to_string(),
+                lines: vec![
+                    "Passive DNS resolution and IP classification are implemented.".to_string(),
+                    "CLI and TUI execution flows are scheduled for a later milestone.".to_string(),
+                ],
+                scroll: 0,
+            };
+        }
         "07" => {
             *screen = Screen::Results {
                 title: "Reports & History (Alpha)".to_string(),
@@ -624,6 +634,7 @@ fn module_badge(registry: &ModuleRegistry, code: &str) -> &'static str {
     };
     match id.and_then(|m| registry.get(m)) {
         Some(m) if m.descriptor().status == ModuleStatus::Ready => "[READY]",
+        Some(m) if m.descriptor().status == ModuleStatus::Partial => "[PARTIAL]",
         Some(_) => "[PENDING]",
         None => "",
     }
@@ -788,7 +799,9 @@ mod tests {
         assert_eq!(module_badge(&registry, "01"), "[READY]");
         assert_eq!(module_badge(&registry, "02"), "[READY]");
         assert_eq!(module_badge(&registry, "03"), "[READY]");
-        assert_eq!(module_badge(&registry, "04"), "[READY]");
+        assert_eq!(module_badge(&registry, "04"), "[PARTIAL]");
+        assert_eq!(module_badge(&registry, "05"), "[PENDING]");
+        assert_eq!(module_badge(&registry, "06"), "[PENDING]");
         assert_eq!(module_badge(&registry, "00"), "");
     }
 }

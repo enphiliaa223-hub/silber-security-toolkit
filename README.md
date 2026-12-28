@@ -14,7 +14,7 @@
 
 **SILBER** is an open-source, cross-platform, defensive cybersecurity toolkit and interactive terminal environment written in Rust.
 
-> **Alpha Notice (`0.1.0-alpha`):** **System Security**, **Web Security**, and **Network Security** are currently implemented (`Ready`). Other roadmap modules remain `PendingImplementation`. Use only on systems and targets you own or are explicitly authorized to assess.
+> **Alpha Notice (`0.1.0-alpha`):** **System Security**, **Web Security**, and **Network Security** are implemented (`Ready`). **Information Gathering** is `Partial`; **Vulnerability Assessment** and **Security Learning Lab** remain `PendingImplementation`. Use only on systems and targets you own or are explicitly authorized to assess.
 
 ---
 
@@ -44,10 +44,10 @@
 - Live spinner animation during background System and Web scans.
 - Works completely standalone without the optional web dashboard.
 
-### Roadmap Modules (`PendingImplementation`)
-- Information Gathering
-- Vulnerability Assessment
-- Security Learning Lab
+### Roadmap Modules
+- Information Gathering (`Partial`) - passive DNS/IP implementation exists; CLI and TUI integration remain incomplete.
+- Vulnerability Assessment (`PendingImplementation`) - no defensive findings implementation is present.
+- Security Learning Lab (`PendingImplementation`) - static lesson content is not a complete learning platform.
 
 ---
 
