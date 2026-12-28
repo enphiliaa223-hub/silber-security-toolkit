@@ -13,6 +13,7 @@ use silber_core::reporting::{
 use silber_core::system::{
     audit_system, hash_file, inspect_file, system_details, verify_file_hash, AuditCoverage,
 };
+use silber_core::vulnerability_assessment::{assess, AssessmentProfile, VaExecutionStatus};
 use silber_core::web::{scan_url_with, WebFindingOutcome, WebScanOptions};
 use silber_core::ModuleRegistry;
 use silber_report::{AssessmentReport, ReportFormat};
@@ -34,6 +35,23 @@ enum CliReportFormat {
     Markdown,
     Html,
     Csv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliAssessmentProfile {
+    Web,
+    System,
+    Network,
+}
+
+impl From<CliAssessmentProfile> for AssessmentProfile {
+    fn from(value: CliAssessmentProfile) -> Self {
+        match value {
+            CliAssessmentProfile::Web => Self::Web,
+            CliAssessmentProfile::System => Self::System,
+            CliAssessmentProfile::Network => Self::Network,
+        }
+    }
 }
 
 impl From<CliReportFormat> for ReportFormat {
@@ -87,6 +105,20 @@ enum Commands {
         /// Comma-separated DNS record types (A,AAAA,MX,NS,TXT,CNAME)
         #[arg(long, default_value = "A,AAAA,MX,NS,TXT,CNAME")]
         records: String,
+        /// Output the persisted structured assessment as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a bounded, evidence-based Web, local System, or Network assessment
+    Assess {
+        /// Explicit host, IP, or HTTP(S) URL (required for web/network profiles)
+        target: Option<String>,
+        /// Assessment profile (web, system, or network)
+        #[arg(long, value_enum, default_value_t = CliAssessmentProfile::Web)]
+        profile: CliAssessmentProfile,
+        /// Confirm a non-default port explicitly present in a web target URL
+        #[arg(long)]
+        port: Option<u16>,
         /// Output the persisted structured assessment as JSON
         #[arg(long)]
         json: bool,
@@ -214,6 +246,12 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
             records,
             json,
         }) => run_gather(&target, &records, json).await,
+        Some(Commands::Assess {
+            target,
+            profile,
+            port,
+            json,
+        }) => run_assess(target.as_deref(), profile.into(), port, json, cli.mode).await,
         Some(Commands::Tui) => silber_tui::run_tui(),
         Some(Commands::History {
             id,
@@ -234,6 +272,84 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
             silber_api::serve(bind).await
         }
     }
+}
+
+async fn run_assess(
+    target: Option<&str>,
+    profile: AssessmentProfile,
+    port: Option<u16>,
+    json: bool,
+    mode: CliMode,
+) -> silber_common::Result<()> {
+    let report = assess(profile, target, port)?;
+    let source_result = serde_json::to_value(&report)
+        .map_err(|error| SilberError::Config(format!("serialize VA result: {error}")))?;
+    let assessment_report = silber_core::reporting::vulnerability_assessment_report(&report)?;
+    let storage = Storage::connect_configured().await?;
+    let saved = storage
+        .save_assessment(
+            "vulnerability_assessment",
+            &report.target,
+            report.execution_status.as_str(),
+            assessment_report,
+            source_result,
+        )
+        .await
+        .map_err(|error| {
+            SilberError::Storage(format!(
+                "assessment completed but could not be saved: {error}"
+            ))
+        })?;
+
+    if json {
+        let output = serde_json::to_string_pretty(&saved)
+            .map_err(|error| SilberError::Config(format!("serialize saved assessment: {error}")))?;
+        println!("{output}");
+    } else {
+        println!("Assessment ID: {}", saved.id);
+        println!("Target: {}", report.target);
+        println!("Profile: {}", report.profile.as_str());
+        println!("Status: {}", report.execution_status.as_str());
+        println!("Checks run: {}", report.checks_run);
+        println!("Findings: {}", report.findings.len());
+        if report.findings.is_empty() {
+            println!("No findings reported by the checks that completed.");
+        }
+        for finding in &report.findings {
+            println!(
+                "  [{:?}] [{:?}] {} ({:?})",
+                finding.classification, finding.confidence, finding.title, finding.severity
+            );
+            println!("      id: {}", finding.id);
+            println!(
+                "      target/module: {} / {}",
+                finding.affected_target, finding.assessment_module
+            );
+            if mode != CliMode::Advanced
+                || finding.classification
+                    != silber_core::vulnerability_assessment::VaFindingClassification::Informational
+            {
+                println!("      evidence: {}", finding.evidence);
+            }
+            if mode == CliMode::Beginner
+                || finding.classification
+                    != silber_core::vulnerability_assessment::VaFindingClassification::Informational
+            {
+                println!("      remediation: {}", finding.remediation);
+            }
+        }
+        for error in &report.errors {
+            println!("  [NOT_ASSESSABLE] {error}");
+        }
+    }
+
+    if report.execution_status == VaExecutionStatus::Failed {
+        return Err(SilberError::Network(format!(
+            "assessment failed; failure record {} was saved",
+            saved.id
+        )));
+    }
+    Ok(())
 }
 
 async fn run_gather(target: &str, records: &str, json: bool) -> silber_common::Result<()> {

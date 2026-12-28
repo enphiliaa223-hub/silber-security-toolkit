@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use silber_common::{Result, Severity, SilberError};
+use silber_common::{Confidence, Result, Severity, SilberError};
 
 /// Supported report export formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,16 @@ pub struct Finding {
     pub severity: Severity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<Confidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assessment_module: Option<String>,
     pub evidence: String,
     pub explanation: String,
     pub remediation: String,
@@ -79,7 +89,7 @@ impl AssessmentReport {
         out.push_str(&format!("## Findings ({})\n\n", self.findings.len()));
         for f in &self.findings {
             out.push_str(&format!(
-                "### {}{} ({:?}){}\n- **Evidence:** {}\n- **Explanation:** {}\n- **Remediation:** {}\n\n",
+                "### {}{} ({:?}){}\n- **Classification:** {}\n- **Confidence:** {}\n- **Timestamp:** {}\n- **Affected target:** {}\n- **Assessment module:** {}\n- **Evidence:** {}\n- **Explanation:** {}\n- **Remediation:** {}\n\n",
                 f.id
                     .as_deref()
                     .map(|id| format!("[{id}] "))
@@ -90,6 +100,11 @@ impl AssessmentReport {
                     .as_deref()
                     .map(|outcome| format!(" — {outcome}"))
                     .unwrap_or_default(),
+                f.classification.as_deref().unwrap_or("unspecified"),
+                f.confidence.map(|confidence| confidence.as_str()).unwrap_or("unspecified"),
+                f.timestamp.as_deref().unwrap_or("unspecified"),
+                f.affected_target.as_deref().unwrap_or("unspecified"),
+                f.assessment_module.as_deref().unwrap_or("unspecified"),
                 f.evidence,
                 f.explanation,
                 f.remediation
@@ -127,7 +142,7 @@ impl AssessmentReport {
         for finding in &self.findings {
             out.push_str("<article>");
             out.push_str(&format!(
-                "<h3>{}{} ({}){}</h3><p><strong>Evidence:</strong> {}</p><p><strong>Explanation:</strong> {}</p><p><strong>Remediation:</strong> {}</p>",
+                "<h3>{}{} ({}){}</h3><p><strong>Classification:</strong> {}</p><p><strong>Confidence:</strong> {}</p><p><strong>Finding timestamp:</strong> {}</p><p><strong>Affected target:</strong> {}</p><p><strong>Assessment module:</strong> {}</p><p><strong>Evidence:</strong> {}</p><p><strong>Explanation:</strong> {}</p><p><strong>Remediation:</strong> {}</p>",
                 finding
                     .id
                     .as_deref()
@@ -140,6 +155,26 @@ impl AssessmentReport {
                     .as_deref()
                     .map(|outcome| format!(" — {}", escape_html(outcome)))
                     .unwrap_or_default(),
+                escape_html(finding.classification.as_deref().unwrap_or("unspecified")),
+                escape_html(
+                    finding
+                        .confidence
+                        .map(|confidence| confidence.as_str())
+                        .unwrap_or("unspecified"),
+                ),
+                escape_html(finding.timestamp.as_deref().unwrap_or("unspecified")),
+                escape_html(
+                    finding
+                        .affected_target
+                        .as_deref()
+                        .unwrap_or("unspecified"),
+                ),
+                escape_html(
+                    finding
+                        .assessment_module
+                        .as_deref()
+                        .unwrap_or("unspecified"),
+                ),
                 escape_html(&finding.evidence),
                 escape_html(&finding.explanation),
                 escape_html(&finding.remediation)
@@ -159,11 +194,10 @@ impl AssessmentReport {
 
     fn render_csv(&self) -> String {
         let mut out = String::from(
-            "assessment_id,module_id,status,assessment_name,timestamp,platform,authorized_scope,analysis_methods,known_limitations,title,finding_id,severity,outcome,evidence,explanation,remediation\n",
+            "assessment_id,module_id,status,assessment_name,timestamp,platform,authorized_scope,analysis_methods,known_limitations,title,finding_id,severity,outcome,confidence,classification,finding_timestamp,affected_target,assessment_module,evidence,explanation,remediation\n",
         );
         if self.findings.is_empty() {
-            out.push_str(&format!(
-                "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"\n",
+            let mut fields = vec![
                 escape_csv_field(self.assessment_id.as_deref().unwrap_or("")),
                 escape_csv_field(self.module_id.as_deref().unwrap_or("")),
                 escape_csv_field(self.status.as_deref().unwrap_or("")),
@@ -172,12 +206,13 @@ impl AssessmentReport {
                 escape_csv_field(&self.platform),
                 escape_csv_field(&self.authorized_scope),
                 escape_csv_field(&self.analysis_methods.join("; ")),
-                escape_csv_field(&self.known_limitations.join("; "))
-            ));
+                escape_csv_field(&self.known_limitations.join("; ")),
+            ];
+            fields.extend((0..12).map(|_| String::new()));
+            out.push_str(&csv_row(&fields));
         }
         for f in &self.findings {
-            out.push_str(&format!(
-                "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{:?}\",\"{}\",\"{}\",\"{}\",\"{}\"\n",
+            let fields = vec![
                 escape_csv_field(self.assessment_id.as_deref().unwrap_or("")),
                 escape_csv_field(self.module_id.as_deref().unwrap_or("")),
                 escape_csv_field(self.status.as_deref().unwrap_or("")),
@@ -189,15 +224,36 @@ impl AssessmentReport {
                 escape_csv_field(&self.known_limitations.join("; ")),
                 escape_csv_field(&f.title),
                 escape_csv_field(f.id.as_deref().unwrap_or("")),
-                f.severity,
+                escape_csv_field(f.severity.as_str()),
                 escape_csv_field(f.outcome.as_deref().unwrap_or("")),
+                escape_csv_field(
+                    f.confidence
+                        .map(|confidence| confidence.as_str())
+                        .unwrap_or(""),
+                ),
+                escape_csv_field(f.classification.as_deref().unwrap_or("")),
+                escape_csv_field(f.timestamp.as_deref().unwrap_or("")),
+                escape_csv_field(f.affected_target.as_deref().unwrap_or("")),
+                escape_csv_field(f.assessment_module.as_deref().unwrap_or("")),
                 escape_csv_field(&f.evidence),
                 escape_csv_field(&f.explanation),
-                escape_csv_field(&f.remediation)
-            ));
+                escape_csv_field(&f.remediation),
+            ];
+            out.push_str(&csv_row(&fields));
         }
         out
     }
+}
+
+fn csv_row(fields: &[String]) -> String {
+    format!(
+        "{}\n",
+        fields
+            .iter()
+            .map(|field| format!("\"{field}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
 }
 
 fn escape_html(input: &str) -> String {
@@ -241,6 +297,11 @@ mod tests {
                 title: "Sample".to_string(),
                 severity: Severity::Informational,
                 outcome: None,
+                confidence: None,
+                classification: None,
+                timestamp: None,
+                affected_target: None,
+                assessment_module: None,
                 evidence: "none".to_string(),
                 explanation: "test".to_string(),
                 remediation: "none".to_string(),
@@ -281,6 +342,11 @@ mod tests {
                 title: "Header & Exposure".to_string(),
                 severity: Severity::Medium,
                 outcome: Some("Issue".to_string()),
+                confidence: Some(Confidence::High),
+                classification: Some("Potential".to_string()),
+                timestamp: Some("2025-01-02T03:04:05Z".to_string()),
+                affected_target: Some("https://example.test/".to_string()),
+                assessment_module: Some("web_security".to_string()),
                 evidence: "Missing <header>".to_string(),
                 explanation: "Response omitted the header".to_string(),
                 remediation: "Add & test the header".to_string(),
@@ -292,6 +358,11 @@ mod tests {
         assert!(html.contains("<h1>Baseline &lt;Check&gt;</h1>"));
         assert!(html.contains("Header &amp; Exposure (Medium)"));
         assert!(html.contains("[WEB-HDR-CSP]"));
+        assert!(html.contains("Confidence:</strong> High"));
+        assert!(html.contains("Classification:</strong> Potential"));
+        assert!(html.contains("Finding timestamp:</strong> 2025-01-02T03:04:05Z"));
+        assert!(html.contains("Affected target:</strong> https://example.test/"));
+        assert!(html.contains("Assessment module:</strong> web_security"));
         assert!(html.contains("Missing &lt;header&gt;"));
         assert!(html.contains("Add &amp; test the header"));
         assert!(html.contains("<h2>Known Limitations</h2>"));
@@ -300,19 +371,32 @@ mod tests {
         assert!(markdown.contains("Assessment ID:** assessment-1"));
         assert!(markdown.contains("[WEB-HDR-CSP] Header & Exposure"));
         assert!(markdown.contains("Issue"));
+        assert!(markdown.contains("**Confidence:** High"));
+        assert!(markdown.contains("**Classification:** Potential"));
+        assert!(markdown.contains("**Timestamp:** 2025-01-02T03:04:05Z"));
+        assert!(markdown.contains("**Affected target:** https://example.test/"));
         assert!(markdown.contains("Passive only"));
 
         let csv = report.render(ReportFormat::Csv).unwrap();
+        let csv_lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(csv_lines[0].split(',').count(), 21);
+        assert_eq!(csv_lines[1].split(',').count(), 21);
         assert!(csv.contains(
             "assessment_id,module_id,status,assessment_name,timestamp,platform,authorized_scope"
         ));
         assert!(csv.contains("\"assessment-1\",\"web_security\",\"completed\""));
         assert!(csv.contains("\"Baseline <Check>\""));
         assert!(csv.contains("\"WEB-HDR-CSP\",\"Medium\",\"Issue\""));
+        assert!(csv.contains(
+            "\"High\",\"Potential\",\"2025-01-02T03:04:05Z\",\"https://example.test/\",\"web_security\""
+        ));
 
         let json = report.render(ReportFormat::Json).unwrap();
         assert!(json.contains("\"assessment_id\": \"assessment-1\""));
         assert!(json.contains("\"outcome\": \"Issue\""));
+        assert!(json.contains("\"confidence\": \"high\""));
+        assert!(json.contains("\"classification\": \"Potential\""));
+        assert!(json.contains("\"affected_target\": \"https://example.test/\""));
     }
 
     #[test]
@@ -331,6 +415,11 @@ mod tests {
                 title: "=SUM(1,1)".to_string(),
                 severity: Severity::High,
                 outcome: None,
+                confidence: None,
+                classification: None,
+                timestamp: None,
+                affected_target: None,
+                assessment_module: None,
                 evidence: "+cmd \"quoted\"".to_string(),
                 explanation: "  -danger".to_string(),
                 remediation: "@HYPERLINK(\"x\")".to_string(),
@@ -352,6 +441,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_finding_json_defaults_new_metadata_fields() {
+        let legacy = serde_json::json!({
+            "id": "OLD-FINDING",
+            "title": "Legacy",
+            "severity": "low",
+            "evidence": "legacy evidence",
+            "explanation": "legacy report",
+            "remediation": "none"
+        });
+        let finding: Finding =
+            serde_json::from_value(legacy).expect("old finding JSON remains readable");
+        assert_eq!(finding.confidence, None);
+        assert_eq!(finding.classification, None);
+        assert_eq!(finding.timestamp, None);
+        assert_eq!(finding.affected_target, None);
+        assert_eq!(finding.assessment_module, None);
+    }
+
+    #[test]
     fn csv_without_findings_still_carries_assessment_metadata() {
         let report = AssessmentReport {
             assessment_id: Some("empty-assessment".to_string()),
@@ -367,8 +475,11 @@ mod tests {
         };
         let csv = report.render(ReportFormat::Csv).unwrap();
         let mut lines = csv.lines();
-        assert!(lines.next().unwrap().contains("assessment_name"));
+        let header = lines.next().unwrap();
+        assert!(header.contains("assessment_name"));
+        assert_eq!(header.split(',').count(), 21);
         let metadata = lines.next().expect("metadata row exists");
+        assert_eq!(metadata.split(',').count(), 21);
         assert!(metadata.contains("\"empty-assessment\""));
         assert!(metadata.contains("\"Empty result\""));
         assert!(metadata.contains("\"localhost\""));

@@ -98,6 +98,8 @@ pub struct WebScanOptions {
     pub timeout: Duration,
     pub max_redirects: usize,
     pub max_body_bytes: usize,
+    /// Restricts redirects to the original host and HTTP(S) or current port.
+    pub same_host_redirects_only: bool,
     /// Test-only additional DER root certificates.
     pub(super) extra_roots: Vec<Vec<u8>>,
 }
@@ -108,6 +110,7 @@ impl Default for WebScanOptions {
             timeout: DEFAULT_TIMEOUT,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            same_host_redirects_only: false,
             extra_roots: Vec::new(),
         }
     }

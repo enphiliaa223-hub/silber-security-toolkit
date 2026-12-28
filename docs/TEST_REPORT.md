@@ -33,3 +33,14 @@
 - Live smoke: `silber gather example.com --records A,AAAA,MX,NS,TXT,CNAME --json` used the configured system resolver, returned nine records across six queries plus four resolved IPs, represented CNAME as no records, persisted the assessment/report to a temporary SQLite database, and retrieved the same result by assessment ID from `silber history`.
 - CLI/history and TUI persistence tests use temporary databases; DNS behavior tests use an injected mock resolver and do not depend on internet DNS.
 - Linux, macOS, and Android/Termux were not runtime-tested for this milestone.
+
+## Milestone E — Vulnerability Assessment (Windows x86_64)
+- Baseline before implementation: **87 workspace tests passed**, 0 failed.
+- Final `cargo fmt --check`: **PASS**, exit code 0.
+- Final `cargo check --workspace`: **PASS**, exit code 0.
+- Final `cargo test --workspace`: **PASS**, exit code 0; **100 passed**, 0 failed (**13 added**).
+- Final `cargo clippy --workspace --all-targets -- -D warnings`: **PASS**, exit code 0.
+- Local fixture verified `silber assess` Web profile request bounds, evidence-backed header findings, query stripping, SQLite persistence, and history retrieval; a deliberately unavailable HTTPS probe was recorded as an incomplete result rather than a clean finding.
+- CLI System profile, TUI profile-selection/navigation, report-format metadata, legacy report deserialization, and local SQLite round-trip are covered by tests. No internet-dependent test was added.
+- Independent review found a custom-port redirect scope expansion and partial-result status masking; redirects now retain the authorized custom port, and assessments with both issues and gaps use `completed_with_issues_and_gaps`. All four gates passed again after these fixes.
+- Linux, macOS, and Android/Termux were not runtime-tested for this milestone.

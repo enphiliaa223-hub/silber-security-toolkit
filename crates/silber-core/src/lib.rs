@@ -92,9 +92,8 @@ mod tests {
                     ModuleStatus::Ready
                 }
                 ModuleId::InformationGathering => ModuleStatus::Ready,
-                ModuleId::VulnerabilityAssessment | ModuleId::LearningLab => {
-                    ModuleStatus::PendingImplementation
-                }
+                ModuleId::VulnerabilityAssessment => ModuleStatus::Ready,
+                ModuleId::LearningLab => ModuleStatus::PendingImplementation,
             };
             assert_eq!(m.status, expected);
         }
@@ -116,6 +115,13 @@ mod tests {
             .expect("info gathering module");
         assert_eq!(info.descriptor().status, ModuleStatus::Ready);
         let err = info.execute("").unwrap_err();
+        assert!(matches!(err, SilberError::Validation(_)));
+
+        let va = registry
+            .get(ModuleId::VulnerabilityAssessment)
+            .expect("VA module");
+        assert_eq!(va.descriptor().status, ModuleStatus::Ready);
+        let err = va.execute("").unwrap_err();
         assert!(matches!(err, SilberError::Validation(_)));
 
         let system = registry

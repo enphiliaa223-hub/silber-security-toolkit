@@ -7,6 +7,7 @@ use silber_report::{AssessmentReport, Finding};
 use crate::info_gathering::InfoReport;
 use crate::network::NetworkReport;
 use crate::system::AuditReport;
+use crate::vulnerability_assessment::{VaFindingClassification, VaReport};
 use crate::web::WebReport;
 
 pub fn assessment_status(report: &AssessmentReport) -> &'static str {
@@ -36,6 +37,11 @@ pub fn system_audit_report(source: &AuditReport) -> Result<AssessmentReport> {
             title: finding.title.clone(),
             severity: finding.severity,
             outcome: Some(finding.outcome.as_str().to_string()),
+            confidence: None,
+            classification: None,
+            timestamp: None,
+            affected_target: Some("local system".to_string()),
+            assessment_module: Some("system_security".to_string()),
             evidence: finding.evidence.clone(),
             explanation: finding.description.clone(),
             remediation: finding.remediation.clone(),
@@ -72,6 +78,11 @@ pub fn web_assessment_report(source: &WebReport) -> Result<AssessmentReport> {
             title: finding.title.clone(),
             severity: finding.severity,
             outcome: Some(finding.outcome.as_str().to_string()),
+            confidence: None,
+            classification: None,
+            timestamp: None,
+            affected_target: Some(source.requested_url.clone()),
+            assessment_module: Some("web_security".to_string()),
             evidence: finding.evidence.clone(),
             explanation: finding.description.clone(),
             remediation: finding.remediation.clone(),
@@ -116,6 +127,11 @@ pub fn network_assessment_report(source: &NetworkReport) -> Result<AssessmentRep
             title: finding.title.clone(),
             severity: finding.severity,
             outcome: Some(finding.outcome.as_str().to_string()),
+            confidence: None,
+            classification: None,
+            timestamp: None,
+            affected_target: Some(source.target_host.clone()),
+            assessment_module: Some("network_security".to_string()),
             evidence: finding.evidence.clone(),
             explanation: finding.description.clone(),
             remediation: finding.remediation.clone(),
@@ -162,6 +178,11 @@ pub fn information_gathering_report(source: &InfoReport) -> Result<AssessmentRep
             title: finding.title.clone(),
             severity: finding.severity,
             outcome: Some(finding.outcome.clone()),
+            confidence: None,
+            classification: None,
+            timestamp: None,
+            affected_target: Some(source.target.clone()),
+            assessment_module: Some("information_gathering".to_string()),
             evidence: finding.evidence.clone(),
             explanation: finding.description.clone(),
             remediation: finding.remediation.clone(),
@@ -194,6 +215,76 @@ pub fn information_gathering_report(source: &InfoReport) -> Result<AssessmentRep
         ],
     );
     report.module_id = Some("information_gathering".to_string());
+    Ok(report)
+}
+
+pub fn vulnerability_assessment_report(source: &VaReport) -> Result<AssessmentReport> {
+    let findings = source
+        .findings
+        .iter()
+        .map(|finding| Finding {
+            id: Some(finding.id.clone()),
+            title: finding.title.clone(),
+            severity: finding.severity,
+            outcome: Some(match finding.classification {
+                VaFindingClassification::Confirmed | VaFindingClassification::Potential => {
+                    "Issue".to_string()
+                }
+                VaFindingClassification::Informational => "Informational".to_string(),
+                VaFindingClassification::NotAssessable => "NotEvaluated".to_string(),
+            }),
+            confidence: Some(finding.confidence),
+            classification: Some(finding.classification.as_str().to_string()),
+            timestamp: Some(finding.timestamp.clone()),
+            affected_target: Some(finding.affected_target.clone()),
+            assessment_module: Some(finding.assessment_module.clone()),
+            evidence: finding.evidence.clone(),
+            explanation: format!(
+                "{} Classification: {}.",
+                finding.description,
+                finding.classification.as_str()
+            ),
+            remediation: finding.remediation.clone(),
+        })
+        .collect();
+    let mut limitations = vec![
+        "Read-only assessment composed from existing Web, System, and Network checks; no exploit or CVE matching is performed."
+            .to_string(),
+        "Web profile inspects the target origin root and only follows in-scope, bounded HTTP(S) redirects."
+            .to_string(),
+    ];
+    limitations.extend(
+        source
+            .errors
+            .iter()
+            .map(|error| format!("Assessment probe could not be completed: {error}")),
+    );
+    if source.profile == crate::vulnerability_assessment::AssessmentProfile::System {
+        if let Some(coverage_note) = source
+            .source_results
+            .first()
+            .and_then(|result| result.get("coverage_note"))
+            .and_then(serde_json::Value::as_str)
+        {
+            limitations.push(coverage_note.to_string());
+        }
+    }
+    let mut report = report_base(
+        "Vulnerability Assessment",
+        parse_timestamp(&source.generated_at)?,
+        std::env::consts::OS,
+        &source.target,
+        findings,
+        vec![
+            format!("Profile: {}", source.profile.as_str()),
+            format!("Execution status: {}", source.execution_status.as_str()),
+            format!("Checks run: {}", source.checks_run),
+            format!("Findings recorded: {}", source.findings.len()),
+            format!("Source reports retained: {}", source.source_results.len()),
+        ],
+        limitations,
+    );
+    report.module_id = Some("vulnerability_assessment".to_string());
     Ok(report)
 }
 
@@ -230,6 +321,9 @@ fn parse_timestamp(value: &str) -> Result<DateTime<Utc>> {
 mod tests {
     use super::*;
     use crate::system::audit_system;
+    use crate::vulnerability_assessment::{
+        AssessmentProfile, VaExecutionStatus, VaFinding, VaFindingClassification, VaReport,
+    };
 
     #[test]
     fn system_adapter_preserves_finding_identity_outcome_and_scope() {
@@ -289,5 +383,77 @@ mod tests {
             assert!(rendered.contains("192.0.2.1"));
             assert!(rendered.contains("INFO-DNS-A"));
         }
+    }
+
+    #[test]
+    fn va_adapter_preserves_confidence_target_module_and_empty_state() {
+        let source = VaReport {
+            target: "https://example.test/".to_string(),
+            profile: AssessmentProfile::Web,
+            generated_at: Utc::now().to_rfc3339(),
+            execution_status: VaExecutionStatus::CompletedWithIssues,
+            checks_run: 4,
+            findings: vec![VaFinding {
+                id: "VA-HTTP-WEB-HDR-CSP".to_string(),
+                title: "Content-Security-Policy header is missing".to_string(),
+                description: "A direct response observation.".to_string(),
+                severity: silber_common::Severity::Medium,
+                confidence: silber_common::Confidence::Confirmed,
+                classification: VaFindingClassification::Confirmed,
+                evidence: "Content-Security-Policy: missing".to_string(),
+                affected_target: "http://example.test/".to_string(),
+                assessment_module: "web_security".to_string(),
+                remediation: "Configure the header.".to_string(),
+                timestamp: Utc::now().to_rfc3339(),
+            }],
+            errors: Vec::new(),
+            source_results: vec![serde_json::json!({"requests_made": 1})],
+        };
+        let report = vulnerability_assessment_report(&source).expect("VA report converts");
+        let finding = &report.findings[0];
+        assert_eq!(
+            report.module_id.as_deref(),
+            Some("vulnerability_assessment")
+        );
+        assert_eq!(finding.id.as_deref(), Some("VA-HTTP-WEB-HDR-CSP"));
+        assert_eq!(finding.outcome.as_deref(), Some("Issue"));
+        assert_eq!(
+            finding.confidence,
+            Some(silber_common::Confidence::Confirmed)
+        );
+        assert_eq!(finding.classification.as_deref(), Some("Confirmed"));
+        assert!(finding.timestamp.is_some());
+        assert_eq!(
+            finding.affected_target.as_deref(),
+            Some("http://example.test/")
+        );
+        assert_eq!(finding.assessment_module.as_deref(), Some("web_security"));
+        for format in [
+            silber_report::ReportFormat::Json,
+            silber_report::ReportFormat::Markdown,
+            silber_report::ReportFormat::Html,
+            silber_report::ReportFormat::Csv,
+        ] {
+            let rendered = report.render(format).expect("VA report renders");
+            assert!(rendered.contains("VA-HTTP-WEB-HDR-CSP"));
+            assert!(rendered.contains("Content-Security-Policy: missing"));
+            assert!(rendered.contains("web_security"));
+            assert!(rendered.contains("Confirmed"));
+        }
+
+        let empty = VaReport {
+            target: "https://example.test/".to_string(),
+            profile: AssessmentProfile::Web,
+            generated_at: Utc::now().to_rfc3339(),
+            execution_status: VaExecutionStatus::Completed,
+            checks_run: 4,
+            findings: Vec::new(),
+            errors: Vec::new(),
+            source_results: vec![serde_json::json!({"requests_made": 1})],
+        };
+        assert!(vulnerability_assessment_report(&empty)
+            .unwrap()
+            .findings
+            .is_empty());
     }
 }

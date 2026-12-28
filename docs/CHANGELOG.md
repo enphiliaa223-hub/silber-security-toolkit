@@ -1,5 +1,13 @@
 # SILBER Security Toolkit — Changelog
 
+## Milestone E — Vulnerability Assessment
+- Replaced the empty VA placeholder with bounded Web, local System, and Network profiles composed from existing module results; no CVE matching or exploitation is performed.
+- Added stable finding IDs, classification, confidence, affected target/module, evidence, remediation, execution status, and retained source-module results.
+- Added origin-root HTTP/HTTPS checks with 5-second request timeouts, one-redirect caps, 64 KiB body limits, and redirect scope enforcement; URL query values are not copied into probes.
+- Added `silber assess`, asynchronous TUI profile selection, complete SQLite report/result persistence, and history retrieval through existing storage.
+- Extended JSON/Markdown/HTML/CSV report findings with backward-compatible confidence/target/module metadata.
+- Independent review identified and drove fixes for custom-port redirect scope and partial-result status reporting; all four Windows workspace gates passed afterward (100 tests, formatting/check/strict Clippy clean).
+
 ## Milestone D — Information Gathering
 - Replaced the unbounded `ToSocketAddrs` placeholder with validated domain/IP targets and bounded A, AAAA, MX, NS, TXT, and CNAME queries using the host-configured Hickory resolver.
 - DNS empty answers, NXDOMAIN, SERVFAIL, timeouts, and resolver errors remain distinct in structured results; returned records and IP classifications become informational findings.

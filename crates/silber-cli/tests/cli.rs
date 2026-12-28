@@ -254,8 +254,145 @@ fn status_lists_implemented_modules_as_ready_and_others_pending() {
     assert!(text.contains("Web Security (Ready)"));
     assert!(text.contains("Network Security (Ready)"));
     assert!(text.contains("Information Gathering (Ready)"));
-    assert!(text.contains("Vulnerability Assessment (PendingImplementation)"));
+    assert!(text.contains("Vulnerability Assessment (Ready)"));
     assert!(text.contains("Security Learning Lab (PendingImplementation)"));
+}
+
+#[test]
+fn vulnerability_assessment_web_profile_persists_bounded_source_and_history() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local web fixture");
+    let port = listener.local_addr().unwrap().port();
+    let port_arg = port.to_string();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut requests = Vec::new();
+        for request_index in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return requests;
+            };
+            let mut request = [0u8; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            requests.push(String::from_utf8_lossy(&request[..read]).into_owned());
+            if request_index == 0 {
+                let response =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                let _ = stream.write_all(response.as_bytes());
+            }
+        }
+        requests
+    });
+
+    let temp = TempDir::new();
+    let database = temp.database();
+    let url = format!("http://127.0.0.1:{port}/?token=must-not-be-forwarded");
+    let output = silber_with_database(
+        &[
+            "assess",
+            &url,
+            "--profile",
+            "web",
+            "--port",
+            &port_arg,
+            "--json",
+        ],
+        &database,
+    );
+    let requests = server.join().expect("local assessment server exits");
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("assess emits persisted JSON");
+    assert_eq!(saved["module_id"], "vulnerability_assessment");
+    assert_eq!(saved["status"], "completed_with_issues_and_gaps");
+    assert_eq!(saved["result"]["profile"], "web");
+    assert_eq!(
+        saved["result"]["source_results"].as_array().unwrap().len(),
+        1
+    );
+    assert!(!stdout(&output).contains("must-not-be-forwarded"));
+    assert!(requests[0].starts_with("GET / HTTP/"));
+    assert!(!requests
+        .iter()
+        .any(|request| request.contains("must-not-be-forwarded")));
+
+    let findings = saved["report"]["findings"]
+        .as_array()
+        .expect("structured findings are saved");
+    assert!(findings.iter().any(|finding| {
+        finding["id"] == "VA-HTTP-WEB-HDR-CSP"
+            && finding["confidence"] == "confirmed"
+            && finding["affected_target"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("http://127.0.0.1:")
+            && finding["assessment_module"] == "web_security"
+            && finding["evidence"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Content-Security-Policy")
+    }));
+
+    let id = saved["id"].as_str().expect("saved assessment ID");
+    let history = silber_with_database(&["history", id, "--format", "json"], &database);
+    assert_eq!(
+        history.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&history)
+    );
+    let reopened: serde_json::Value =
+        serde_json::from_slice(&history.stdout).expect("history result is JSON");
+    assert_eq!(reopened["result"]["profile"], "web");
+    assert_eq!(
+        reopened["report"]["findings"][0]["assessment_module"],
+        "web_security"
+    );
+}
+
+#[test]
+fn vulnerability_assessment_system_profile_is_available_through_cli() {
+    let temp = TempDir::new();
+    let database = temp.database();
+    let output = silber_with_database(&["assess", "--profile", "system", "--json"], &database);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("system assess emits persisted JSON");
+    assert_eq!(saved["result"]["profile"], "system");
+    assert_eq!(saved["target"], "local system");
+    assert_eq!(saved["module_id"], "vulnerability_assessment");
+    assert!(saved["result"]["source_results"][0]["findings"].is_array());
+}
+
+#[test]
+fn failed_vulnerability_assessment_is_persisted_with_failed_status() {
+    let reservation =
+        std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a local unused port");
+    let port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+    let port_arg = port.to_string();
+    let url = format!("http://127.0.0.1:{port}/");
+    let temp = TempDir::new();
+    let database = temp.database();
+
+    let output = silber_with_database(
+        &[
+            "assess",
+            &url,
+            "--profile",
+            "web",
+            "--port",
+            &port_arg,
+            "--json",
+        ],
+        &database,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("assessment failed"));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("failed assessment record is JSON");
+    assert_eq!(saved["status"], "failed");
+    assert_eq!(saved["result"]["execution_status"], "failed");
+    assert_eq!(saved["report"]["findings"].as_array().unwrap().len(), 0);
+    assert!(!saved["result"]["errors"].as_array().unwrap().is_empty());
 }
 
 #[test]

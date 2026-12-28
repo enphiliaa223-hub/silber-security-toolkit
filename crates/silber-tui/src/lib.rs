@@ -21,6 +21,7 @@ use silber_core::reporting::{
     system_audit_report, web_assessment_report,
 };
 use silber_core::system::{audit_system, AuditCoverage, FindingOutcome};
+use silber_core::vulnerability_assessment::{assess, AssessmentProfile, VaExecutionStatus};
 use silber_core::web::{scan_url, WebFindingOutcome};
 use silber_core::{ModuleRegistry, ModuleStatus};
 use silber_report::AssessmentReport;
@@ -113,6 +114,13 @@ enum Screen {
         input: String,
     },
     InformationGatheringPrompt {
+        input: String,
+    },
+    VaProfileSelect {
+        selected: usize,
+    },
+    VaPrompt {
+        profile: AssessmentProfile,
         input: String,
     },
     Running {
@@ -227,6 +235,12 @@ pub fn run_tui() -> Result<()> {
                 Screen::InformationGatheringPrompt { input } => {
                     render_information_gathering_prompt(frame, chunks[2], input, mode)
                 }
+                Screen::VaProfileSelect { selected } => {
+                    render_va_profile_select(frame, chunks[2], *selected)
+                }
+                Screen::VaPrompt { profile, input } => {
+                    render_va_prompt(frame, chunks[2], *profile, input, mode)
+                }
                 Screen::Running { title, tick, .. } => {
                     render_running(frame, chunks[2], title, *tick)
                 }
@@ -340,6 +354,53 @@ pub fn run_tui() -> Result<()> {
                     KeyCode::Char(c) if input.len() < MAX_HOST_INPUT_BYTES => {
                         input.push(c);
                     }
+                    KeyCode::Char(_) => {
+                        status_msg = "Target input exceeds the maximum length.".to_string();
+                    }
+                    _ => {}
+                },
+                Screen::VaProfileSelect { selected } => match key.code {
+                    KeyCode::Esc => {
+                        status_msg = "Cancelled Vulnerability Assessment.".to_string();
+                        screen = Screen::Menu;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected = move_history_selection(*selected, 3, 1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *selected = move_history_selection(*selected, 3, -1);
+                    }
+                    KeyCode::Enter => {
+                        let profile = va_profile_at(*selected);
+                        open_va_profile(profile, &mut screen, &mut status_msg, mode);
+                    }
+                    KeyCode::Char(c @ '1'..='3') => {
+                        let index = (c as usize) - ('1' as usize);
+                        *selected = index;
+                        let profile = va_profile_at(index);
+                        open_va_profile(profile, &mut screen, &mut status_msg, mode);
+                    }
+                    _ => {}
+                },
+                Screen::VaPrompt { profile, input } => match key.code {
+                    KeyCode::Esc => {
+                        status_msg = "Cancelled Vulnerability Assessment.".to_string();
+                        screen = Screen::Menu;
+                    }
+                    KeyCode::Backspace => {
+                        input.pop();
+                    }
+                    KeyCode::Enter => {
+                        let target = input.trim().to_string();
+                        if target.is_empty() {
+                            status_msg =
+                                "Enter an authorized hostname, IP, or HTTP(S) URL.".to_string();
+                        } else {
+                            screen = start_va_assessment(*profile, Some(target), mode);
+                            status_msg = "Running bounded Vulnerability Assessment...".to_string();
+                        }
+                    }
+                    KeyCode::Char(c) if input.len() < 2_048 => input.push(c),
                     KeyCode::Char(_) => {
                         status_msg = "Target input exceeds the maximum length.".to_string();
                     }
@@ -499,6 +560,10 @@ fn handle_menu_selection(
             *status_msg = "Enter a domain name or IP address; DNS lookup is read-only and bounded."
                 .to_string();
         }
+        "05" => {
+            *screen = Screen::VaProfileSelect { selected: 0 };
+            *status_msg = "Choose Web, local System, or bounded Network assessment.".to_string();
+        }
         "07" => {
             *screen = start_history_load();
             *status_msg = "Loading saved assessment history...".to_string();
@@ -526,6 +591,41 @@ fn handle_menu_selection(
         }
     }
     false
+}
+
+fn va_profile_at(index: usize) -> AssessmentProfile {
+    match index % 3 {
+        0 => AssessmentProfile::Web,
+        1 => AssessmentProfile::System,
+        _ => AssessmentProfile::Network,
+    }
+}
+
+fn open_va_profile(
+    profile: AssessmentProfile,
+    screen: &mut Screen,
+    status_msg: &mut String,
+    mode: ExperienceMode,
+) {
+    if profile == AssessmentProfile::System {
+        *screen = start_va_assessment(profile, None, mode);
+        *status_msg = "Running local read-only System assessment...".to_string();
+    } else {
+        let input = if profile == AssessmentProfile::Network {
+            "127.0.0.1".to_string()
+        } else {
+            String::new()
+        };
+        *screen = Screen::VaPrompt { profile, input };
+        *status_msg = match profile {
+            AssessmentProfile::Web => "Enter an authorized host or HTTP(S) URL.".to_string(),
+            AssessmentProfile::Network => {
+                "Enter an authorized host or IP; only ports 22, 80, and 443 are checked."
+                    .to_string()
+            }
+            AssessmentProfile::System => unreachable!(),
+        };
+    }
 }
 
 fn start_system_audit(mode: ExperienceMode) -> Screen {
@@ -810,16 +910,97 @@ fn start_information_gathering(target: String, mode: ExperienceMode) -> Screen {
     }
 }
 
+fn start_va_assessment(
+    profile: AssessmentProfile,
+    target: Option<String>,
+    mode: ExperienceMode,
+) -> Screen {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = assess(profile, target.as_deref(), None)
+            .map_err(|error| error.to_string())
+            .and_then(|report| {
+                let source = serde_json::to_value(&report).map_err(|error| error.to_string())?;
+                let stored_report =
+                    silber_core::reporting::vulnerability_assessment_report(&report)
+                        .map_err(|error| error.to_string())?;
+                let saved = persist_tui_assessment_with_status(
+                    "vulnerability_assessment",
+                    &report.target,
+                    report.execution_status.as_str(),
+                    stored_report,
+                    source,
+                )?;
+                let mut lines = vec![
+                    format!("Assessment ID: {}", saved.id),
+                    format!("Target: {}", report.target),
+                    format!("Profile: {}", report.profile.as_str()),
+                    format!("Status: {}", report.execution_status.as_str()),
+                    format!("Checks run: {}", report.checks_run),
+                    format!("Findings: {}", report.findings.len()),
+                    String::new(),
+                ];
+                if report.findings.is_empty() {
+                    lines.push("No findings reported by the checks that completed.".to_string());
+                }
+                for finding in report.findings {
+                    lines.push(format!(
+                        "[{:?}] [{:?}] {} ({:?})",
+                        finding.classification, finding.confidence, finding.title, finding.severity
+                    ));
+                    lines.push(format!("  id: {}", finding.id));
+                    lines.push(format!(
+                        "  target/module: {} / {}",
+                        finding.affected_target, finding.assessment_module
+                    ));
+                    if mode != ExperienceMode::Advanced {
+                        lines.push(format!("  evidence: {}", finding.evidence));
+                    }
+                    lines.push(format!("  remediation: {}", finding.remediation));
+                }
+                for error in report.errors {
+                    lines.push(format!("[NOT_ASSESSABLE] {error}"));
+                }
+                if report.execution_status == VaExecutionStatus::Failed {
+                    lines.insert(
+                        0,
+                        "Assessment could not complete; its failure result is saved in history."
+                            .to_string(),
+                    );
+                }
+                Ok(lines)
+            });
+        let _ = tx.send(result);
+    });
+    Screen::Running {
+        title: "Vulnerability Assessment".to_string(),
+        tick: 0,
+        rx,
+    }
+}
+
 fn persist_tui_assessment(
     module_id: &str,
     target: &str,
     report: AssessmentReport,
     source_result: serde_json::Value,
 ) -> std::result::Result<AssessmentRecord, String> {
-    let path = silber_storage::configured_database_path().map_err(|error| error.to_string())?;
-    persist_tui_assessment_at(&path, module_id, target, report, source_result)
+    let status = assessment_status(&report);
+    persist_tui_assessment_with_status(module_id, target, status, report, source_result)
 }
 
+fn persist_tui_assessment_with_status(
+    module_id: &str,
+    target: &str,
+    status: &str,
+    report: AssessmentReport,
+    source_result: serde_json::Value,
+) -> std::result::Result<AssessmentRecord, String> {
+    let path = silber_storage::configured_database_path().map_err(|error| error.to_string())?;
+    persist_tui_assessment_at_with_status(&path, module_id, target, status, report, source_result)
+}
+
+#[cfg(test)]
 fn persist_tui_assessment_at(
     path: &std::path::Path,
     module_id: &str,
@@ -828,6 +1009,17 @@ fn persist_tui_assessment_at(
     source_result: serde_json::Value,
 ) -> std::result::Result<AssessmentRecord, String> {
     let status = assessment_status(&report);
+    persist_tui_assessment_at_with_status(path, module_id, target, status, report, source_result)
+}
+
+fn persist_tui_assessment_at_with_status(
+    path: &std::path::Path,
+    module_id: &str,
+    target: &str,
+    status: &str,
+    report: AssessmentReport,
+    source_result: serde_json::Value,
+) -> std::result::Result<AssessmentRecord, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1020,6 +1212,91 @@ fn render_network_prompt(
             .border_style(Style::default().fg(Color::Red)),
     );
     frame.render_widget(widget, area);
+}
+
+fn render_va_profile_select(frame: &mut ratatui::Frame<'_>, area: Rect, selected: usize) {
+    let profiles = [
+        "Web — HTTP(S), TLS, headers, cookies, and redirects",
+        "Local System — read-only platform-supported checks",
+        "Network — bounded DNS and ports 22, 80, 443",
+    ];
+    let lines = profiles
+        .iter()
+        .enumerate()
+        .map(|(index, profile)| {
+            let style = if index == selected {
+                Style::default()
+                    .fg(Color::White)
+                    .bg(Color::Red)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            Line::from(Span::styled(format!("  {}. {profile}", index + 1), style))
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Vulnerability Assessment Profile")
+                    .border_style(Style::default().fg(Color::Red)),
+            )
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn render_va_prompt(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    profile: AssessmentProfile,
+    input: &str,
+    mode: ExperienceMode,
+) {
+    let (label, hint) = match profile {
+        AssessmentProfile::Web => (
+            "WEB",
+            match mode {
+                ExperienceMode::Beginner => {
+                    "Enter an authorized host or URL; checks are read-only and bounded."
+                }
+                ExperienceMode::Intermediate => {
+                    "Enter an authorized host or HTTP(S) URL; origin root is inspected."
+                }
+                ExperienceMode::Advanced => {
+                    "Target host/URL; at most two bounded probes and in-scope redirects."
+                }
+            },
+        ),
+        AssessmentProfile::Network => (
+            "HOST",
+            "Enter an authorized hostname or IP; only ports 22, 80, and 443 are checked.",
+        ),
+        AssessmentProfile::System => ("LOCAL", "System profile does not require a target."),
+    };
+    let text = vec![
+        Line::from(Span::styled(hint, Style::default().fg(Color::Gray))),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                format!("{label} > "),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(input, Style::default().fg(Color::White)),
+            Span::styled("_", Style::default().fg(Color::Red)),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Vulnerability Assessment Target")
+                .border_style(Style::default().fg(Color::Red)),
+        ),
+        area,
+    );
 }
 
 fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, compact: bool) {
@@ -1279,7 +1556,7 @@ mod tests {
         assert_eq!(module_badge(&registry, "02"), "[READY]");
         assert_eq!(module_badge(&registry, "03"), "[READY]");
         assert_eq!(module_badge(&registry, "04"), "[READY]");
-        assert_eq!(module_badge(&registry, "05"), "[PENDING]");
+        assert_eq!(module_badge(&registry, "05"), "[READY]");
         assert_eq!(module_badge(&registry, "06"), "[PENDING]");
         assert_eq!(module_badge(&registry, "00"), "");
     }
@@ -1299,6 +1576,43 @@ mod tests {
             Screen::InformationGatheringPrompt { ref input } if input.is_empty()
         ));
         assert!(status.contains("domain name or IP address"));
+    }
+
+    #[test]
+    fn vulnerability_assessment_menu_opens_profile_selection() {
+        let mut screen = Screen::Menu;
+        let mut status = String::new();
+        assert!(!handle_menu_selection(
+            "05",
+            ExperienceMode::Beginner,
+            &mut screen,
+            &mut status
+        ));
+        assert!(matches!(screen, Screen::VaProfileSelect { selected: 0 }));
+        assert_eq!(va_profile_at(0), AssessmentProfile::Web);
+        assert_eq!(va_profile_at(1), AssessmentProfile::System);
+        assert_eq!(va_profile_at(2), AssessmentProfile::Network);
+        assert!(status.contains("Choose Web"));
+    }
+
+    #[test]
+    fn network_assessment_profile_opens_target_prompt() {
+        let mut screen = Screen::VaProfileSelect { selected: 2 };
+        let mut status = String::new();
+        open_va_profile(
+            AssessmentProfile::Network,
+            &mut screen,
+            &mut status,
+            ExperienceMode::Intermediate,
+        );
+        assert!(matches!(
+            screen,
+            Screen::VaPrompt {
+                profile: AssessmentProfile::Network,
+                ref input
+            } if input == "127.0.0.1"
+        ));
+        assert!(status.contains("ports 22, 80, and 443"));
     }
 
     #[test]
@@ -1360,6 +1674,11 @@ mod tests {
                 title: "Host resolution".to_string(),
                 severity: Severity::Informational,
                 outcome: Some("Passed".to_string()),
+                confidence: None,
+                classification: None,
+                timestamp: None,
+                affected_target: None,
+                assessment_module: None,
                 evidence: "127.0.0.1 resolved".to_string(),
                 explanation: "Local fixture".to_string(),
                 remediation: "None".to_string(),

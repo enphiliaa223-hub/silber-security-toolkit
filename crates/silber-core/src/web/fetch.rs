@@ -1,7 +1,7 @@
 //! Bounded, read-only HTTP(S) fetching with manual redirect handling and TLS
 //! certificate capture through a rustls verification wrapper.
 
-use super::analyze::{parse_set_cookie, RedirectProblem, SelectedHeaders};
+use super::analyze::{parse_set_cookie, OutOfScopeRedirect, RedirectProblem, SelectedHeaders};
 use super::{
     redact_url, validate_url_object, CookieObservation, RedirectHop, WebScanOptions,
     MAX_REDIRECT_LOCATION_CHARS, MAX_SET_COOKIE_HEADERS,
@@ -287,6 +287,25 @@ pub(super) fn fetch_target(
                             to: redact_url(&next),
                             status,
                         };
+                        if options.same_host_redirects_only
+                            && !redirect_is_in_scope(&current, &next)
+                        {
+                            redirect_problem =
+                                Some(RedirectProblem::OutOfScope(Box::new(OutOfScopeRedirect {
+                                    from: hop.from,
+                                    to: hop.to,
+                                })));
+                            return finish_response(
+                                response,
+                                current,
+                                status,
+                                redirects,
+                                redirect_problem,
+                                requests_made,
+                                &tls.capture,
+                                options,
+                            );
+                        }
                         if redirects.len() >= options.max_redirects {
                             redirect_problem = Some(RedirectProblem::LimitExceeded {
                                 max_redirects: options.max_redirects,
@@ -339,6 +358,19 @@ pub(super) fn fetch_target(
             &tls.capture,
             options,
         );
+    }
+}
+
+fn redirect_is_in_scope(current: &Url, next: &Url) -> bool {
+    if current.host() != next.host() {
+        return false;
+    }
+    let current_port = current.port_or_known_default();
+    let next_port = next.port_or_known_default();
+    if current_port.is_some_and(|port| !matches!(port, 80 | 443)) {
+        current_port == next_port
+    } else {
+        matches!(next_port, Some(80) | Some(443))
     }
 }
 
@@ -527,4 +559,26 @@ pub(super) fn test_server_tls_config(
         .with_single_cert(certs, key)
         .expect("valid test TLS server configuration");
     Arc::new(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redirect_is_in_scope;
+    use url::Url;
+
+    #[test]
+    fn scoped_redirects_allow_same_host_http_https_but_reject_other_hosts_and_ports() {
+        let http = Url::parse("http://example.test/").unwrap();
+        let https = Url::parse("https://example.test/").unwrap();
+        let other_host = Url::parse("https://other.test/").unwrap();
+        let custom_port = Url::parse("http://example.test:8081/").unwrap();
+        let same_custom_port = Url::parse("https://example.test:8081/").unwrap();
+        let standard_port = Url::parse("https://example.test/").unwrap();
+
+        assert!(redirect_is_in_scope(&http, &https));
+        assert!(!redirect_is_in_scope(&http, &other_host));
+        assert!(!redirect_is_in_scope(&http, &custom_port));
+        assert!(redirect_is_in_scope(&custom_port, &same_custom_port));
+        assert!(!redirect_is_in_scope(&custom_port, &standard_port));
+    }
 }

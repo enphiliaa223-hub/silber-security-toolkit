@@ -44,12 +44,19 @@ impl SelectedHeaders {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OutOfScopeRedirect {
+    pub from: String,
+    pub to: String,
+}
+
 /// A redirect-target problem detected while following redirects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RedirectProblem {
     LimitExceeded { max_redirects: usize },
     Loop { target: String },
     InvalidLocation { status: u16 },
+    OutOfScope(Box<OutOfScopeRedirect>),
 }
 
 fn strip_controls(input: &str) -> String {
@@ -713,6 +720,16 @@ pub(super) fn redirect_and_https_findings(
             "No action required from this check; consider HSTS and HTTP-to-HTTPS redirection for all paths.",
             WebFindingOutcome::Passed,
         ));
+    } else if let Some(RedirectProblem::OutOfScope(redirect)) = problem {
+        out.push(finding(
+            "WEB-HTTPS-ENFORCEMENT",
+            "HTTPS enforcement not evaluated after an out-of-scope redirect",
+            "The redirect target was not followed because it left the explicitly assessed host or port scope.",
+            Severity::Informational,
+            format!("Redirect not followed: {} -> {}", redirect.from, redirect.to),
+            "Assess the redirect destination separately if it is within the authorized scope.",
+            WebFindingOutcome::NotEvaluated,
+        ));
     } else {
         out.push(finding(
             "WEB-HTTPS-ENFORCEMENT",
@@ -752,6 +769,15 @@ pub(super) fn redirect_and_https_findings(
             Severity::Medium,
             format!("HTTP {status} redirect with invalid or disallowed Location target"),
             "Emit an absolute or relative Location that resolves to an http:// or https:// URL without credentials.",
+            WebFindingOutcome::Issue,
+        )),
+        Some(RedirectProblem::OutOfScope(redirect)) => out.push(finding(
+            "WEB-REDIRECT-CROSS-ORIGIN",
+            "Redirect leaves the authorized target scope",
+            "The redirect points outside the explicitly assessed host or port and was not followed.",
+            Severity::Low,
+            format!("Redirect not followed: {} -> {}", redirect.from, redirect.to),
+            "Verify that the redirect destination is intended and assess it separately only when authorized.",
             WebFindingOutcome::Issue,
         )),
         None => out.push(finding(
