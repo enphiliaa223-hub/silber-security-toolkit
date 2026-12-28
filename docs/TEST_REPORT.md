@@ -6,6 +6,7 @@
 - `cargo test --workspace --offline`: **PASS**, 131 passed, 0 failed
 - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS**
 - `git diff --check`: **PASS**
+- The first hosted matrix run passed on Linux x86_64, Linux ARM64, macOS Intel, and macOS Apple Silicon. Windows CI exposed an environment-dependent test assumption: the loopback assessment may correctly report an open local port as an issue. The test now accepts non-failed assessment statuses while still requiring structured source results; the focused test and all local Windows quality gates pass, and the hosted rerun is pending.
 - Installed the release-candidate binary into an isolated Cargo root; `silber --version`, `silber --help`, and `silber learn list` passed. The catalog prints all nine lessons.
 - Automated TUI tests cover menu routing, Settings mode cycling, no-color palette fallback, Ctrl+C key recognition, and Learning Lab worker/state flows. A live terminal walkthrough was not possible through the available command runner.
 - The Windows/Linux x86_64/Linux ARM64/macOS CI matrix is configured but its hosted-runner results are pending the publication push. Android/Termux remains unverified.
