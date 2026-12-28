@@ -1,0 +1,41 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+**/*.pdb
+**/*.lib
+**/*.rlib
+**/*.rmeta
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Local SILBER database & runtime artifacts
+*.db
+*.sqlite
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+temp.*
+tmp/
+**/temp/
+
+# Environment and personal configuration
+.env
+.env.*
+*.local
+*.personal
+secrets.*
+credentials.*
+
+# Credentials and private material
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks

@@ -1,0 +1,23 @@
+# SILBER Security Toolkit — Changelog
+
+## Phase 2C — Network Security
+- Added `crates/silber-core/src/network.rs` (`NetworkSecurityModule`, `validate_host`, `parse_ports`, `check_network`, `check_network_with_timeout`) with bounded DNS resolution, max 16 TCP ports, per-port timeout (`2s`), and 15s `NETWORK_BUDGET`.
+- Registered `pub mod network;` and `NetworkSecurityModule` in `crates/silber-core/src/lib.rs`, marking `ModuleId::NetworkSecurity` as `ModuleStatus::Ready`.
+- Added `silber network check <host> [--ports <ports>] [--json]` in `crates/silber-cli/src/main.rs` and `[02] Network Security` interactive flow in `crates/silber-tui/src/lib.rs`.
+- Remediated independent audit findings: dual-stack multi-IP probing, bracketed IPv6 & URL-like input rejection in `validate_host`, bounded DNS resolution timeout, and `NotEvaluated` reporting on budget exhaustion.
+
+## Phase 2B — Web Security
+- Registered `pub mod web;` and `WebSecurityModule` in `crates/silber-core/src/lib.rs`, marking `ModuleId::WebSecurity` as `ModuleStatus::Ready`.
+- Added `SilberError::Network(String)` in `crates/silber-common/src/lib.rs`.
+- Added `silber web scan <url> [--port <port>] [--json]` CLI subcommand and `--mode <beginner|intermediate|advanced>` flag in `crates/silber-cli/src/main.rs`.
+- Upgraded `crates/silber-tui/src/lib.rs` with black/red/white theme, compact Termux layout, spinner animations, and interactive Web/System/Network execution.
+- Prepared GitHub Alpha files: `README.md`, `CONTRIBUTING.md`, `.gitignore`, `.github/workflows/ci.yml`.
+
+## Phase 2D — Information Gathering
+- Added info_gathering module: DNS resolution, IP classification, host validation.
+- Registered InformationGatheringModule in ModuleRegistry (status Ready).
+- TUI/CLI status reflects Ready.
+
+## Phase 2G — Integration & Stabilization
+- All six modules registered and Ready.
+- Quality gates verified (Windows).

@@ -1,0 +1,407 @@
+//! SILBER Security Toolkit CLI entrypoint.
+
+use clap::{Parser, Subcommand, ValueEnum};
+use silber_common::{AppConfig, SilberError, SystemInfo, BANNER, VERSION};
+use silber_core::network::{check_network, parse_ports, NetworkFindingOutcome, DEFAULT_PORTS};
+use silber_core::system::{
+    audit_system, hash_file, inspect_file, system_details, verify_file_hash, AuditCoverage,
+};
+use silber_core::web::{scan_url_with, WebFindingOutcome, WebScanOptions};
+use silber_core::ModuleRegistry;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliMode {
+    Beginner,
+    Intermediate,
+    Advanced,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "silber",
+    version = VERSION,
+    about = "SILBER Security Toolkit — Open Source Cybersecurity Environment"
+)]
+struct Cli {
+    /// Output detail level: beginner, intermediate, or advanced
+    #[arg(long, global = true, value_enum, default_value_t = CliMode::Intermediate)]
+    mode: CliMode,
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Display platform, architecture, and registered module status
+    Status,
+    /// Read-only system information, hashing, inspection, and audit
+    System {
+        #[command(subcommand)]
+        command: SystemCommands,
+    },
+    /// Read-only HTTP(S) web security inspection
+    Web {
+        #[command(subcommand)]
+        command: WebCommands,
+    },
+    /// Bounded DNS resolution and authorized TCP port diagnostics
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommands,
+    },
+    /// Launch the interactive terminal UI
+    Tui,
+    /// Start the optional localhost-only API server
+    Serve {
+        /// Loopback bind address (default: 127.0.0.1:8787)
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: SocketAddr,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SystemCommands {
+    /// Show OS, architecture, platform, and hostname details
+    Info,
+    /// Compute a file's SHA-256 digest and optionally compare with a baseline
+    Hash {
+        /// Explicit file path to hash
+        file: PathBuf,
+        /// Expected SHA-256 hex digest for integrity comparison
+        #[arg(long)]
+        expected: Option<String>,
+    },
+    /// Run the built-in read-only baseline security audit
+    Audit,
+    /// Inspect file metadata and permissions without reading contents
+    Inspect {
+        /// Explicit file path to inspect
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WebCommands {
+    /// Inspect an explicit http:// or https:// URL (read-only GET, bounded)
+    Scan {
+        /// Explicit target URL (http:// or https://)
+        url: String,
+        /// Explicit non-default port to allow for authorized local/lab targets
+        #[arg(long)]
+        port: Option<u16>,
+        /// Output structured JSON instead of human-readable text
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkCommands {
+    /// Check DNS resolution and bounded TCP reachability for an explicit host
+    Check {
+        /// Explicit target hostname or IP address
+        host: String,
+        /// Comma-separated TCP ports (max 16, default: 22,80,443)
+        #[arg(long)]
+        ports: Option<String>,
+        /// Output structured JSON instead of human-readable text
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> silber_common::Result<()> {
+    match cli.command {
+        None => {
+            print_banner_and_info();
+            println!(
+                "\nRun `silber --help` for commands or `silber tui` for the interactive menu."
+            );
+            Ok(())
+        }
+        Some(Commands::Status) => {
+            print_banner_and_info();
+            let registry = ModuleRegistry::with_defaults();
+            println!("\nRegistered Modules:");
+            for m in registry.list() {
+                println!("  - {} ({:?})", m.name, m.status);
+            }
+            Ok(())
+        }
+        Some(Commands::System { command }) => run_system(command),
+        Some(Commands::Web { command }) => run_web(command, cli.mode),
+        Some(Commands::Network { command }) => run_network(command, cli.mode),
+        Some(Commands::Tui) => silber_tui::run_tui(),
+        Some(Commands::Serve { bind }) => {
+            if !bind.ip().is_loopback() {
+                return Err(silber_common::SilberError::Config(
+                    "refusing non-loopback bind by default; use 127.0.0.1".to_string(),
+                ));
+            }
+            let _cfg = AppConfig::default();
+            println!("Starting SILBER API server on http://{bind}");
+            silber_api::serve(bind).await
+        }
+    }
+}
+
+fn run_system(command: SystemCommands) -> silber_common::Result<()> {
+    match command {
+        SystemCommands::Info => {
+            let info = system_details();
+            println!("Platform: {}", info.platform.as_str());
+            println!("OS: {}", info.os);
+            println!(
+                "OS Version: {}",
+                info.os_version.as_deref().unwrap_or("unknown")
+            );
+            println!("Architecture: {}", info.arch);
+            println!(
+                "Hostname: {}",
+                info.hostname.as_deref().unwrap_or("unknown")
+            );
+            println!("SILBER Version: {}", info.silber_version);
+            Ok(())
+        }
+        SystemCommands::Hash { file, expected } => match expected {
+            Some(expected) => {
+                let check = verify_file_hash(&file, &expected)?;
+                println!("Path: {}", check.path);
+                println!("SHA-256: {}", check.actual_sha256);
+                println!("Expected: {}", check.expected_sha256);
+                println!("Modified during hash: {}", check.modified_during_hash);
+                println!("Match: {}", check.matches);
+                if check.modified_during_hash {
+                    return Err(SilberError::Validation(format!(
+                        "file changed while hashing: {}",
+                        check.path
+                    )));
+                }
+                if !check.matches {
+                    return Err(SilberError::Validation(format!(
+                        "integrity mismatch for {}",
+                        check.path
+                    )));
+                }
+                Ok(())
+            }
+            None => {
+                let hash = hash_file(&file)?;
+                println!("Path: {}", hash.path);
+                println!("SHA-256: {}", hash.sha256);
+                println!("Size: {} bytes", hash.size);
+                println!("Modified during hash: {}", hash.modified_during_hash);
+                if hash.modified_during_hash {
+                    return Err(SilberError::Validation(format!(
+                        "file changed while hashing: {}",
+                        hash.path
+                    )));
+                }
+                Ok(())
+            }
+        },
+        SystemCommands::Audit => {
+            let report = audit_system();
+            println!("System Audit");
+            println!("Platform: {}", report.platform.as_str());
+            println!("Coverage: {}", report.coverage.as_str());
+            if let Some(note) = &report.coverage_note {
+                println!("Coverage note: {note}");
+            }
+            println!("Generated: {}", report.generated_at);
+            println!("Checks evaluated: {}", report.checks_run);
+            println!("Issues found: {}", report.issues_found);
+            println!("Not evaluated: {}", report.not_evaluated);
+            println!("Findings: {}", report.findings.len());
+            if report.coverage == AuditCoverage::Partial {
+                println!(
+                    "WARNING: Audit coverage is PARTIAL; informational observations are not proof of security and this is not a clean audit result."
+                );
+            }
+            if report.not_evaluated > 0 {
+                println!(
+                    "WARNING: {} check(s) or target(s) were not evaluated; the audit is incomplete.",
+                    report.not_evaluated
+                );
+            }
+            for f in &report.findings {
+                println!("\n[{}] ({}) {}", f.id, f.severity.as_str(), f.title);
+                println!("  Outcome: {}", f.outcome.as_str());
+                println!("  Description: {}", f.description);
+                println!("  Severity: {}", f.severity.as_str());
+                println!("  Evidence: {}", f.evidence);
+                println!("  Remediation: {}", f.remediation);
+            }
+            Ok(())
+        }
+        SystemCommands::Inspect { file } => {
+            let info = inspect_file(&file)?;
+            println!("Path: {}", info.path);
+            println!("Type: {}", info.file_type);
+            println!("Size: {} bytes", info.size);
+            println!(
+                "Modified: {}",
+                info.modified.as_deref().unwrap_or("unknown")
+            );
+            println!("Read-only: {}", info.permissions.readonly);
+            if let Some(target) = &info.symlink_target {
+                println!("Symlink target: {target}");
+                println!(
+                    "Note: metadata above describes the symlink itself; `silber system hash` follows symlinks."
+                );
+                println!("Mode: not applicable (symlink permission bits are ignored on Unix)");
+            } else {
+                match info.permissions.unix_mode {
+                    Some(mode) => println!("Mode: {mode:04o}"),
+                    None => println!("Mode: not available on this platform (ACL-based)"),
+                }
+                if let Some(world_writable) = info.permissions.world_writable {
+                    println!("World-writable: {world_writable}");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_web(command: WebCommands, mode: CliMode) -> silber_common::Result<()> {
+    match command {
+        WebCommands::Scan { url, port, json } => {
+            let report = scan_url_with(&url, &WebScanOptions::default(), port)?;
+            if json {
+                let serialized = serde_json::to_string_pretty(&report)
+                    .map_err(|e| SilberError::Config(e.to_string()))?;
+                println!("{serialized}");
+            } else {
+                let final_status = report
+                    .responses
+                    .last()
+                    .map(|r| r.status.to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                println!("Target: {}", report.requested_url);
+                println!("Final URL: {}", report.final_url);
+                println!("HTTP Status: {final_status}");
+                println!("Redirects followed: {}", report.redirects.len());
+                println!(
+                    "Checks: {} | Issues: {} | Not Evaluated: {}",
+                    report.checks_run(),
+                    report.issues_found(),
+                    report.not_evaluated()
+                );
+                for finding in &report.findings {
+                    let tag = match finding.outcome {
+                        WebFindingOutcome::Passed => "PASS",
+                        WebFindingOutcome::Issue => "ISSUE",
+                        WebFindingOutcome::NotEvaluated => "NOT_EVALUATED",
+                    };
+                    println!(
+                        "  [{tag}] {} ({:?}) - {}",
+                        finding.id, finding.severity, finding.title
+                    );
+                    if mode != CliMode::Advanced || finding.outcome == WebFindingOutcome::Issue {
+                        println!("      evidence: {}", finding.evidence);
+                    }
+                    if mode == CliMode::Beginner
+                        || (mode == CliMode::Intermediate
+                            && finding.outcome == WebFindingOutcome::Issue)
+                    {
+                        println!("      remediation: {}", finding.remediation);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_network(command: NetworkCommands, mode: CliMode) -> silber_common::Result<()> {
+    match command {
+        NetworkCommands::Check { host, ports, json } => {
+            let port_list = match ports {
+                Some(raw) => parse_ports(&raw)?,
+                None => DEFAULT_PORTS.to_vec(),
+            };
+            let report = check_network(&host, &port_list)?;
+            if json {
+                let serialized = serde_json::to_string_pretty(&report)
+                    .map_err(|e| SilberError::Config(e.to_string()))?;
+                println!("{serialized}");
+            } else {
+                println!("Target Host: {}", report.target_host);
+                println!("Resolved IPs: {}", report.resolved_ips.join(", "));
+                for obs in &report.ports_checked {
+                    println!(
+                        "  Port {:>5} ({}) : {}",
+                        obs.port,
+                        obs.service_hint,
+                        if obs.reachable {
+                            "REACHABLE"
+                        } else {
+                            "closed/filtered"
+                        }
+                    );
+                }
+                println!(
+                    "Checks: {} | Issues: {} | Not Evaluated: {}",
+                    report.checks_run(),
+                    report.issues_found(),
+                    report.not_evaluated()
+                );
+                for finding in &report.findings {
+                    let tag = match finding.outcome {
+                        NetworkFindingOutcome::Passed => "PASS",
+                        NetworkFindingOutcome::Issue => "ISSUE",
+                        NetworkFindingOutcome::NotEvaluated => "NOT_EVALUATED",
+                    };
+                    println!(
+                        "  [{tag}] {} ({:?}) - {}",
+                        finding.id, finding.severity, finding.title
+                    );
+                    if mode != CliMode::Advanced || finding.outcome == NetworkFindingOutcome::Issue
+                    {
+                        println!("      evidence: {}", finding.evidence);
+                    }
+                    if mode == CliMode::Beginner
+                        || (mode == CliMode::Intermediate
+                            && finding.outcome == NetworkFindingOutcome::Issue)
+                    {
+                        println!("      remediation: {}", finding.remediation);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_banner_and_info() {
+    let info = SystemInfo::current();
+    println!("{BANNER}\n");
+    println!(
+        "Version: {} | Platform: {} ({}) | Arch: {}",
+        info.version,
+        info.platform.as_str(),
+        info.os,
+        info.arch
+    );
+    println!("Notice: Authorized defensive security assessment and educational use only.");
+}

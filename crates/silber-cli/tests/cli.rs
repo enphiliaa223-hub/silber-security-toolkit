@@ -1,0 +1,301 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("silber-cli-test-{}-{id}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn file(&self, name: &str, contents: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn silber(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_silber"))
+        .args(args)
+        .output()
+        .expect("silber binary should run")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn system_info_reports_real_platform_details() {
+    let out = silber(&["system", "info"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("Platform: "));
+    assert!(text.contains(&format!("OS: {}", std::env::consts::OS)));
+    assert!(text.contains(&format!("Architecture: {}", std::env::consts::ARCH)));
+    assert!(text.contains("Hostname: "));
+    assert!(text.contains("SILBER Version: "));
+}
+
+#[test]
+fn system_hash_computes_sha256_and_verifies_integrity() {
+    let dir = TempDir::new();
+    let file = dir.file("abc.txt", b"abc");
+    let file_arg = file.to_str().unwrap();
+
+    let out = silber(&["system", "hash", file_arg]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains(ABC_SHA256), "stdout: {text}");
+    assert!(text.contains("Size: 3 bytes"));
+    assert!(text.contains("Modified during hash: false"));
+
+    let matched = silber(&["system", "hash", file_arg, "--expected", ABC_SHA256]);
+    assert_eq!(
+        matched.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&matched)
+    );
+    assert!(stdout(&matched).contains("Match: true"));
+    assert!(stdout(&matched).contains("Modified during hash: false"));
+
+    let mismatched = silber(&["system", "hash", file_arg, "--expected", &"0".repeat(64)]);
+    assert_eq!(mismatched.status.code(), Some(1));
+    assert!(stdout(&mismatched).contains("Match: false"));
+    assert!(stderr(&mismatched).contains("integrity mismatch"));
+
+    let invalid = silber(&["system", "hash", file_arg, "--expected", "not-a-digest"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(stderr(&invalid).contains("64 hexadecimal"));
+}
+
+#[test]
+fn system_hash_rejects_missing_and_directory_paths() {
+    let dir = TempDir::new();
+    let missing = dir.0.join("missing.txt");
+    let missing_out = silber(&["system", "hash", missing.to_str().unwrap()]);
+    assert_eq!(missing_out.status.code(), Some(1));
+    assert!(stderr(&missing_out).contains("error:"));
+
+    let dir_out = silber(&["system", "hash", dir.0.to_str().unwrap()]);
+    assert_eq!(dir_out.status.code(), Some(1));
+    assert!(stderr(&dir_out).contains("not a regular file"));
+}
+
+#[test]
+fn system_hash_and_inspect_accept_paths_with_spaces() {
+    let dir = TempDir::new();
+    let file = dir.file("file with spaces.txt", b"abc");
+    let file_arg = file.to_str().unwrap();
+
+    let hash = silber(&["system", "hash", file_arg]);
+    assert_eq!(hash.status.code(), Some(0), "stderr: {}", stderr(&hash));
+    assert!(stdout(&hash).contains(ABC_SHA256));
+
+    let inspect = silber(&["system", "inspect", file_arg]);
+    assert_eq!(
+        inspect.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&inspect)
+    );
+    let text = stdout(&inspect);
+    assert!(text.contains("file with spaces.txt"));
+    assert!(text.contains("Type: file"));
+}
+
+#[test]
+fn system_inspect_reports_metadata_without_contents() {
+    let dir = TempDir::new();
+    let file = dir.file("inspect-me.txt", b"top-secret-content");
+    let out = silber(&["system", "inspect", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("Type: file"));
+    assert!(text.contains("Size: 18 bytes"));
+    assert!(text.contains("Read-only: false"));
+    assert!(text.contains("Mode: "));
+    assert!(!text.contains("Symlink target:"));
+    assert!(!text.contains("top-secret-content"));
+
+    let missing = silber(&["system", "inspect", dir.0.join("nope").to_str().unwrap()]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("error:"));
+}
+
+#[test]
+fn system_audit_prints_structured_findings() {
+    let out = silber(&["system", "audit"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("System Audit"));
+    assert!(text.contains("Coverage: "));
+    assert!(text.contains("Checks evaluated: "));
+    assert!(text.contains("Issues found: "));
+    assert!(text.contains("Not evaluated: "));
+    assert!(text.contains("Findings: "));
+    assert!(text.contains("[SYS-"));
+    assert!(text.contains("Outcome: "));
+    assert!(text.contains("Description: "));
+    assert!(text.contains("Severity: "));
+    assert!(text.contains("Evidence: "));
+    assert!(text.contains("Remediation: "));
+    assert!(text.contains("SYS-ENV-SECRET-NAMES"));
+}
+
+#[cfg(windows)]
+#[test]
+fn system_audit_reports_partial_coverage_on_windows() {
+    let out = silber(&["system", "audit"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("Coverage: PARTIAL"));
+    assert!(text.contains("Coverage note: Windows audit coverage is PARTIAL"));
+    assert!(text.contains("WARNING: Audit coverage is PARTIAL"));
+    assert!(text.contains("check(s) or target(s) were not evaluated"));
+    assert!(text.contains("SYS-WIN-ACL-UNSUPPORTED"));
+    assert!(text.contains("Outcome: NotEvaluated"));
+}
+
+#[cfg(unix)]
+#[test]
+fn system_audit_reports_full_coverage_and_unix_checks() {
+    let out = silber(&["system", "audit"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("Coverage: FULL"));
+    assert!(!text.contains("WARNING: Audit coverage is PARTIAL"));
+    assert!(text.contains("SYS-U-FILE-PASSWD"));
+    assert!(text.contains("SYS-U-FILE-SHADOW"));
+    assert!(text.contains("SYS-U-PATH"));
+}
+
+#[cfg(unix)]
+#[test]
+fn system_inspect_reports_symlink_on_unix() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new();
+    let target = dir.file("target.txt", b"abc");
+    let link = dir.0.join("link.txt");
+    symlink(&target, &link).unwrap();
+
+    let out = silber(&["system", "inspect", link.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("Type: symlink"));
+    assert!(text.contains("Symlink target: "));
+    assert!(text.contains("Mode: not applicable"));
+    assert!(!text.contains("World-writable:"));
+
+    let hash = silber(&["system", "hash", link.to_str().unwrap()]);
+    assert_eq!(hash.status.code(), Some(0), "stderr: {}", stderr(&hash));
+    assert!(stdout(&hash).contains(ABC_SHA256));
+}
+
+#[test]
+fn cli_exit_codes_for_argument_and_file_errors() {
+    let dir = TempDir::new();
+    let missing = dir.0.join("does-not-exist.txt");
+
+    let missing_arg = silber(&["system", "hash"]);
+    assert_eq!(missing_arg.status.code(), Some(2));
+    assert!(stderr(&missing_arg).contains("required arguments"));
+
+    let unknown_subcommand = silber(&["system", "bogus"]);
+    assert_eq!(unknown_subcommand.status.code(), Some(2));
+    assert!(stderr(&unknown_subcommand).contains("unrecognized subcommand"));
+
+    let missing_file = silber(&["system", "hash", missing.to_str().unwrap()]);
+    assert_eq!(missing_file.status.code(), Some(1));
+    assert!(stderr(&missing_file).contains("error:"));
+
+    let unknown_flag = silber(&["system", "info", "--bogus"]);
+    assert_eq!(unknown_flag.status.code(), Some(2));
+}
+
+#[test]
+fn status_lists_implemented_modules_as_ready_and_others_pending() {
+    let out = silber(&["status"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("System Security (Ready)"));
+    assert!(text.contains("Web Security (Ready)"));
+    assert!(text.contains("Network Security (Ready)"));
+    assert!(text.contains("Information Gathering (Ready)"));
+}
+
+#[test]
+fn network_check_rejects_invalid_host_and_checks_local_listener() {
+    let invalid = silber(&["network", "check", "https://example.com"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(stderr(&invalid).contains("error:"));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local mock");
+    let port = listener.local_addr().expect("local addr").port();
+    let port_str = port.to_string();
+
+    let out = silber(&[
+        "network",
+        "check",
+        "127.0.0.1",
+        "--ports",
+        &port_str,
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("\"target_host\": \"127.0.0.1\""));
+    assert!(text.contains("\"reachable\": true"));
+    assert!(text.contains("NET-DNS-RESOLVE"));
+}
+
+#[test]
+fn web_scan_rejects_invalid_url_and_scans_local_http_server() {
+    let invalid = silber(&["web", "scan", "ftp://example.com"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(stderr(&invalid).contains("error:"));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local mock");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nok";
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let url = format!("http://{addr}/");
+    let port_str = addr.port().to_string();
+    let out = silber(&["web", "scan", &url, "--port", &port_str, "--json"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    handle.join().expect("mock server thread");
+    let text = stdout(&out);
+    assert!(text.contains("\"final_url\""));
+    assert!(text.contains("\"findings\""));
+    assert!(text.contains("WEB-HDR-XCTO"));
+}
