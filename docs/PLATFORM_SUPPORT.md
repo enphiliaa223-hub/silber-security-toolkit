@@ -11,7 +11,7 @@ SILBER is written in portable Rust, but a workspace build on one operating syste
 | Arch Linux x86_64 | Not distribution-tested | Not runtime-tested | Not tested |
 | Linux ARM64 | `ubuntu-24.04-arm` quality gates and release package passed | Not runtime-tested in this development environment | CI verified; runtime unverified |
 | macOS Intel x86_64 | `macos-15-intel` quality gates and release package passed | No local runtime test | CI verified; runtime unverified |
-| macOS Apple Silicon ARM64 | `macos-latest` quality gates and package passed in run 52276973806. The latest checksum-workflow rerun was cancelled before runner startup after repeated queue delays; no artifact was generated for that run. | No local runtime test | Partially verified; latest package retry blocked by runner capacity |
+| macOS Apple Silicon ARM64 | `macos-latest` quality gates and release package passed in run 52289320627 | No local runtime test | CI verified; runtime unverified |
 | Android ARM64 / Termux | No Termux device/emulator test is available | Not tested | Experimental; not verified |
 
 ## Portability notes
@@ -25,4 +25,4 @@ SILBER is written in portable Rust, but a workspace build on one operating syste
 
 ## CI
 
-Run 52281319999 built and passed quality gates on Windows x86_64, Linux x86_64/ARM64, and macOS Intel. Four candidate archives and checksum files were downloaded and independently verified; Apple Silicon's job was cancelled before its steps started after repeated runner-allocation delays. Run 52276973806 had previously passed all five matrix jobs before the checksum-manifest-only workflow correction. These hosted builds do not establish interactive/runtime support on every named OS version, Linux distribution, or Android device. The artifacts are GitHub Actions workflow artifacts, not formal release assets.
+Run 52289320627 passed formatting, workspace check/tests, strict Clippy, release builds, packaging, and upload on Windows x86_64, Linux x86_64/ARM64, and macOS Intel/Apple Silicon. All five candidate archives and checksum files were downloaded and independently verified. These hosted builds do not establish interactive/runtime support on every named OS version, Linux distribution, or Android device. The artifacts are GitHub Actions workflow artifacts, not formal release assets.

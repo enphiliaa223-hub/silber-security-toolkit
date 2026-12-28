@@ -7,8 +7,8 @@
 - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS**
 - `git diff --check`: **PASS**
 - The first hosted matrix exposed an environment-dependent Windows test assumption: loopback assessment may correctly report an open local port as an issue. The test now accepts non-failed statuses while requiring structured source results; the focused regression test and all local Windows gates pass. Run 52276973806 then passed all five matrix targets.
-- On the final checksum workflow revision, Windows x86_64, Linux x86_64/ARM64, and macOS Intel passed quality gates and packaging in run 52281319999. The Apple Silicon job was cancelled before runner startup after repeated queue delays; its prior five-platform run had passed before this workflow-only checksum correction.
-- Downloaded four final-run platform archives (Windows x86_64, Linux x86_64/ARM64, macOS Intel) and independently confirmed each SHA-256 value and artifact-relative manifest path. These are expiring GitHub Actions artifacts, not formal release assets.
+- On the final published tree, run 52289320627 passed all quality gates and packaging on Windows x86_64, Linux x86_64/ARM64, and macOS Intel/Apple Silicon.
+- Downloaded all five platform archives and independently confirmed their SHA-256 values and artifact-relative manifest paths. These are expiring GitHub Actions artifacts, not formal release assets.
 - Installed the release-candidate binary into an isolated Cargo root; `silber --version`, `silber --help`, and `silber learn list` passed. The catalog prints all nine lessons.
 - Automated TUI tests cover menu routing, Settings mode cycling, no-color palette fallback, Ctrl+C key recognition, and Learning Lab worker/state flows. A live terminal walkthrough was not possible through the available command runner.
 - A live terminal TUI walkthrough remains unavailable in the command environment. Android/Termux remains unverified.
