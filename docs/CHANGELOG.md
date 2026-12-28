@@ -4,8 +4,9 @@
 - Changed bare `silber` invocation to open the branded TUI; added a menu-driven Settings screen for experience mode and application information.
 - Added a clean Ctrl+C path that returns the terminal from raw/alternate-screen mode.
 - Added Windows, Linux x86_64, Linux ARM64, and macOS CI quality-gate matrix jobs.
+- Added versioned, platform-specific candidate archives and SHA-256 manifests; Unix manifests use archive-local filenames and are checked during packaging.
 - Added installation, usage, platform-verification, and security-reporting documentation; kept Android/Termux and non-Windows runtime claims explicitly unverified.
-- This is a release candidate only. No formal v1.0 release or downloadable binary has been published.
+- This is a release candidate only. No formal v1.0 GitHub Release is published; successful platform packages are available as workflow artifacts.
 
 ## Milestone F — Learning Lab
 - Replaced the static placeholder with nine offline lessons: three each at Beginner, Intermediate, and Advanced levels, covering networking, DNS, HTTP/HTTPS, TLS trust, security headers, authentication/authorization, secure configuration, incident analysis, and evidence quality.

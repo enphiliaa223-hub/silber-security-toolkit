@@ -18,6 +18,27 @@ Linux distribution prerequisites:
 
 SQLite is used for local history and Learning Lab progress. The application creates the parent directory for its configured database when it opens storage.
 
+## Download the current release-candidate packages
+
+The current verified workflow packages are attached to [Actions run 52281319999](https://github.com/enphiliaa223-hub/silber-security-toolkit/actions/runs/52281319999). Download the platform artifact, unpack GitHub's outer artifact archive, then verify and extract the package inside it. These are expiring CI artifacts, not permanent GitHub Release assets.
+
+Available packages:
+
+- Windows x86_64: `.zip`
+- Linux x86_64 and ARM64: `.tar.gz`
+- macOS Intel x86_64: `.tar.gz`
+
+The latest macOS Apple Silicon package retry was cancelled before runner startup; use a source build for that target until a current artifact is available. See [Platform Support](PLATFORM_SUPPORT.md) for the distinction between CI and runtime verification.
+
+On Linux, verify and extract a package with:
+
+```text
+sha256sum -c silber-<version>-<target>.tar.gz.sha256
+tar -xzf silber-<version>-<target>.tar.gz
+```
+
+On macOS, use `shasum -a 256 -c` instead of `sha256sum -c`. On Windows PowerShell, compare the first field in the `.sha256` file with `(Get-FileHash .\silber-<version>-<target>.zip -Algorithm SHA256).Hash.ToLowerInvariant()` before extracting. Run the included binary from a terminal or place it on `PATH`.
+
 ## Build and install from a checkout
 
 From the repository root:
@@ -35,11 +56,11 @@ Install Rust stable and the Visual Studio C++ Build Tools, then run the build co
 
 ### Linux
 
-Install the prerequisites for the distribution, then run the build commands above. Linux ARM64 is a CI target; confirm the latest workflow result in GitHub before treating it as verified for a particular distribution.
+Install the prerequisites for the distribution, then run the build commands above. Linux x86_64 and ARM64 pass CI builds and tests; runtime behavior on individual distributions remains unverified.
 
 ### macOS
 
-Install Rust stable and the Xcode command-line tools (`xcode-select --install`), then run the build commands above. The architecture actually used by CI is recorded in its workflow log.
+Install Rust stable and the Xcode command-line tools (`xcode-select --install`), then run the build commands above. macOS Intel passes CI builds and tests. Apple Silicon passed an earlier matrix run, but the latest package retry was cancelled before runner startup; neither architecture has a local runtime walkthrough.
 
 ### Android / Termux
 

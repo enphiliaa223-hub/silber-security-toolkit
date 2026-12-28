@@ -158,7 +158,7 @@ See the verification matrix in [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.
 - Windows `system audit` has `Partial` coverage for POSIX-only permission checks.
 - Assessment history is local to the configured SQLite database; it is not synchronized or encrypted by SILBER.
 - Vulnerability Assessment reports only evidence from included checks; they do not include CVE intelligence or prove the absence of vulnerabilities.
-- No formal v1.0 release or downloadable release asset is published for this release candidate.
+- SILBER remains a release candidate with no formal v1.0 GitHub Release. Windows, Linux x86_64/ARM64, and macOS Intel archives with verified SHA-256 files are available as workflow artifacts from [CI run 52281319999](https://github.com/enphiliaa223-hub/silber-security-toolkit/actions/runs/52281319999). The latest Apple Silicon artifact retry was cancelled before runner startup; see the platform matrix for verification details.
 - Network and system results depend on the local OS, resolver, permissions, and available terminal capabilities; consult the platform matrix before relying on a check.
 
 ---

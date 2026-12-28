@@ -1,13 +1,12 @@
 # SILBER Security Toolkit — Security Audit
 
 ## 1.0.0-rc.1 Public-Release Preparation Review
-- Reviewed the six original `master` commits, tracked file inventory, pending source diff, `.gitignore`, MIT `LICENSE`, `CONTRIBUTING.md`, README, and existing audit notes before repository visibility changes.
-- Heuristic scans of committed history and the current diff found no PEM private-key blocks, common GitHub/AWS/Slack token shapes, common literal credential assignments, or the local developer workspace path. No database, environment, key, certificate, or log files are tracked in the current history.
-- `temp.txt` exists only as a locally ignored file and is not tracked or included in the pending diff.
+- Reviewed the six original `master` commits, tracked file inventory, source changes, `.gitignore`, MIT `LICENSE`, `CONTRIBUTING.md`, README, and existing audit notes before repository visibility changes.
+- Heuristic scans of reachable history and source changes found no PEM private-key blocks, common GitHub/AWS/Slack token shapes, common literal credential assignments, or the local developer workspace path. No database, environment, key, certificate, or log files are tracked in the published history.
 - A Cargo metadata inventory found 347 locked third-party packages, all with declared license expressions. This is metadata inventory only, not a legal compatibility opinion.
-- A dedicated secret scanner is not installed, and GitHub Secret Scanning was not enabled for the private repository at audit time. Pattern checks are not a guarantee that every credential format or historical secret is absent; this limitation is recorded for the owner.
+- A dedicated secret scanner is not installed. GitHub Secret Scanning was disabled while the repository was private and remains disabled after publication; the alerts endpoint is unavailable. Pattern checks are not a guarantee that every credential format or historical secret is absent.
 - Historical author/committer identities and a commit-message email were found. With explicit authorization, all seven commits (the six original commits plus the finalization commit) were rewritten to use the project contributor identity, and non-project email strings in messages were removed while preserving the Copilot co-author trailer.
-- Verified that all seven rewritten commits have tree-identical counterparts in the local recovery ref, all author/committer identities match the project identity, and no unexpected email strings remain in commit messages. The recovery ref is retained pending remote verification.
+- Before removing local recovery refs, verified all seven rewritten commits had tree-identical counterparts, all author/committer identities matched the project identity, and no unexpected email strings remained in commit messages. The rewritten branch was pushed and verified remotely; the recovery refs were then removed. Follow-up commits also use the project identity.
 - No credential rotation was indicated by the heuristic credential scan.
 
 ## Phase 2C — Network Security (Independent Read-Only Audit)

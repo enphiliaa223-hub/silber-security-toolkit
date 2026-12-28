@@ -1,7 +1,7 @@
 # SILBER Security Toolkit — Project Status
 
 ## Current Phase
-SILBER `1.0.0-rc.1` finalization candidate. Existing Milestones A–F are retained. The finalization work adds default TUI launch, interactive Settings, Ctrl+C cleanup, a terminal-default color fallback, cross-platform CI configuration, and release documentation. Windows 11 x86_64 local gates pass with 131 tests; formal v1.0 publication remains gated on CI and release review.
+SILBER `1.0.0-rc.1` finalization candidate. Existing Milestones A–F are retained. The finalization work adds default TUI launch, interactive Settings, Ctrl+C cleanup, a terminal-default color fallback, cross-platform CI, and release documentation. Windows 11 x86_64 local gates pass with 131 tests. The repository is public; no formal v1.0 release has been published.
 
 ## Module Status
 | Module | Status | Notes |
@@ -23,10 +23,12 @@ SILBER `1.0.0-rc.1` finalization candidate. Existing Milestones A–F are retain
 ## Platform Verification
 - **Windows 11 Home x86_64**: Local runtime and baseline finalization workspace gates verified. Manual live TUI walkthrough remains outstanding.
 - **Windows 10 x86_64**: CI target; not separately runtime-tested.
-- **Linux x86_64 / ARM64, macOS**: GitHub Actions matrix configured; see latest run before claiming verified. No local runtime test.
+- **Linux x86_64 / ARM64 and macOS Intel**: Hosted quality gates and candidate packaging passed. No local runtime test.
+- **macOS Apple Silicon ARM64**: Hosted quality gates/package passed in run 52276973806. The latest checksum-workflow rerun was cancelled before runner startup after repeated queue delays.
 - **Fedora / Arch**: Not distribution-tested.
 - **Android / Termux**: Experimental and not runtime-verified.
 
 ## Release
-- Source version is `1.0.0-rc.1`; no v1.0 tag, release assets, or downloadable artifacts are published.
-- Public repository visibility is pending completion of the release security review and publication step.
+- Source version is `1.0.0-rc.1`; no v1.0 tag or formal GitHub Release exists.
+- Four verified workflow archives (Windows x86_64, Linux x86_64/ARM64, macOS Intel) are available in Actions run 52281319999, with checked SHA-256 manifests. The latest macOS Apple Silicon artifact retry did not start because of hosted runner capacity; see `docs/PLATFORM_SUPPORT.md`.
+- The GitHub repository is PUBLIC. Heuristic secret scans found no matching credential patterns, but no dedicated scanner was available and GitHub Secret Scanning remains disabled; this is not a guarantee of absence.
