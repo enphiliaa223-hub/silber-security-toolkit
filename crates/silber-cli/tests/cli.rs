@@ -253,9 +253,53 @@ fn status_lists_implemented_modules_as_ready_and_others_pending() {
     assert!(text.contains("System Security (Ready)"));
     assert!(text.contains("Web Security (Ready)"));
     assert!(text.contains("Network Security (Ready)"));
-    assert!(text.contains("Information Gathering (Partial)"));
+    assert!(text.contains("Information Gathering (Ready)"));
     assert!(text.contains("Vulnerability Assessment (PendingImplementation)"));
     assert!(text.contains("Security Learning Lab (PendingImplementation)"));
+}
+
+#[test]
+fn information_gathering_persists_ip_result_and_is_available_in_history() {
+    let temp = TempDir::new();
+    let database = temp.database();
+    let out = silber_with_database(
+        &["gather", "127.0.0.1", "--records", "A,AAAA", "--json"],
+        &database,
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    let saved: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("gather emits valid persisted JSON");
+    let id = saved["id"].as_str().expect("assessment ID is included");
+    assert_eq!(saved["module_id"], "information_gathering");
+    assert_eq!(saved["target"], "127.0.0.1");
+    assert_eq!(saved["result"]["resolved_ips"][0], "127.0.0.1");
+    assert_eq!(saved["report"]["findings"][0]["id"], "INFO-DNS-A");
+
+    let history = silber_with_database(&["history", id, "--format", "json"], &database);
+    assert_eq!(
+        history.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&history)
+    );
+    let retrieved: serde_json::Value =
+        serde_json::from_slice(&history.stdout).expect("history emits assessment JSON");
+    assert_eq!(retrieved["id"], id);
+    assert_eq!(
+        retrieved["result"]["ip_classifications"][0]["kind"],
+        "loopback"
+    );
+}
+
+#[test]
+fn information_gathering_rejects_bad_targets_and_record_types() {
+    let invalid_target = silber(&["gather", "https://example.com"]);
+    assert_eq!(invalid_target.status.code(), Some(1));
+    assert!(stderr(&invalid_target).contains("invalid"));
+
+    let invalid_record = silber(&["gather", "127.0.0.1", "--records", "PTR"]);
+    assert_eq!(invalid_record.status.code(), Some(1));
+    assert!(stderr(&invalid_record).contains("unsupported DNS record type"));
 }
 
 #[test]

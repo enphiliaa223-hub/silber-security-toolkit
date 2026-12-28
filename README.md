@@ -14,7 +14,7 @@
 
 **SILBER** is an open-source, cross-platform, defensive cybersecurity toolkit and interactive terminal environment written in Rust.
 
-> **Alpha Notice (`0.1.0-alpha`):** **System Security**, **Web Security**, and **Network Security** are implemented (`Ready`). **Information Gathering** is `Partial`; **Vulnerability Assessment** and **Security Learning Lab** remain `PendingImplementation`. Use only on systems and targets you own or are explicitly authorized to assess.
+> **Alpha Notice (`0.1.0-alpha`):** **System Security**, **Web Security**, **Network Security**, and **Information Gathering** are implemented (`Ready`). **Vulnerability Assessment** and **Security Learning Lab** remain `PendingImplementation`. Use only on systems and targets you own or are explicitly authorized to assess.
 
 ---
 
@@ -37,15 +37,19 @@
 - **Bounded DNS & TCP Diagnostics** (`silber network check <host> [--ports 22,80,443] [--json]`): Resolves explicit hostnames/IPs (including bracketed IPv6) and checks up to 16 explicit TCP ports within a 15s budget.
 - **Exposure Findings**: Evaluates DNS resolution, loopback vs non-loopback scope, cleartext service exposure (`21, 23, 80, 8080`), and remote administration exposure (`22, 3389, 5900`).
 
-### 4. Interactive Terminal UI (`silber tui`)
+### 4. Information Gathering (`Ready`)
+- **DNS Records** (`silber gather <domain-or-ip> [--records A,AAAA,MX,NS,TXT,CNAME] [--json]`): Queries selected A, AAAA, MX, NS, TXT, and CNAME records through the host's configured resolver.
+- **Bounded and explicit outcomes**: At most six record queries run concurrently, each with a 3-second timeout and up to 32 returned records. Empty answers, NXDOMAIN, SERVFAIL, timeout, and resolver failures are represented separately.
+- **IP Classification**: Classifies IPv4/IPv6 family and basic address scope without claiming geolocation, ownership, or reputation.
+
+### 5. Interactive Terminal UI (`silber tui`)
 - Black, red, and white theme with responsive compact layout for narrow terminals (including Android Termux).
 - Keyboard navigation (`Up`/`Down`/`j`/`k`, `0-8` quick select, `Esc`/`q` exit).
 - **Beginner / Intermediate / Advanced** detail modes (`m` or `Tab` in TUI, `--mode` in CLI).
-- Live spinner animation during background System and Web scans.
+- Live spinner animation during background System, Web, Network, and Information Gathering operations.
 - Works completely standalone without the optional web dashboard.
 
 ### Roadmap Modules
-- Information Gathering (`Partial`) - passive DNS/IP implementation exists; CLI and TUI integration remain incomplete.
 - Vulnerability Assessment (`PendingImplementation`) - no defensive findings implementation is present.
 - Security Learning Lab (`PendingImplementation`) - static lesson content is not a complete learning platform.
 
@@ -109,21 +113,27 @@ silber web scan https://example.com --json
 # Network Security (explicit authorized host only)
 silber network check 127.0.0.1 --ports 80,443
 silber network check localhost --json
+
+# Information Gathering (DNS queries + IP classification; no port scanning)
+silber gather example.com
+silber gather example.com --records A,AAAA,MX,NS,TXT,CNAME --json
+silber gather 1.1.1.1 --records A,AAAA
 ```
 
 ### Assessment History
 
-System audits, Web scans, and Network checks persist their structured module result and generated report in local SQLite storage. Each completed CLI scan prints an assessment ID; Web and Network JSON output also includes it.
+System audits, Web scans, Network checks, and Information Gathering persist their structured module result and generated report in local SQLite storage. Each completed CLI assessment prints an assessment ID; JSON output includes the persisted record.
 
 ```bash
 silber history
+silber history --module information_gathering
 silber history --module web_security --status completed_with_issues
 silber history <assessment-id>
 silber history <assessment-id> --format json
 silber history --limit 20 --offset 20
 ```
 
-History pages are bounded to 100 records. The TUI's **Reports & History** menu lists saved assessments, supports keyboard selection, and displays report details. `SILBER_DATABASE_PATH` can override the default per-user local database path for isolated/test installations. Older metadata-only rows remain readable and are labeled as lacking a full report.
+History pages are bounded to 100 records. The TUI's **Reports & History** menu lists saved assessments, supports keyboard selection, and displays report details. Information Gathering uses the platform-configured DNS resolver and does not query external reputation, geolocation, or WHOIS services. `SILBER_DATABASE_PATH` can override the default per-user local database path for isolated/test installations. Older metadata-only rows remain readable and are labeled as lacking a full report.
 
 ---
 
@@ -139,7 +149,7 @@ History pages are bounded to 100 records. The TUI's **Reports & History** menu l
 ---
 
 ## Known Limitations (Alpha)
-- Only System Audit, Web scans, and Network checks currently produce persisted assessment reports. System info/hash/inspect, Information Gathering, Vulnerability Assessment, and Learning Lab do not create assessment-history entries.
+- System info/hash/inspect, Vulnerability Assessment, and Learning Lab do not create assessment-history entries.
 - Windows `system audit` has `Partial` coverage for POSIX-only permission checks.
 - Assessment history is local to the configured SQLite database; it is not synchronized or encrypted by SILBER.
 

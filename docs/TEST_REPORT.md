@@ -23,3 +23,13 @@
 - Final `cargo check --workspace`: **PASS**, exit code 0.
 - Final `cargo test --workspace`: **PASS**, exit code 0; **72 passed**, 0 failed.
 - Final `cargo clippy --workspace --all-targets -- -D warnings`: **PASS**, exit code 0.
+
+## Milestone D — Information Gathering (Windows x86_64)
+- Baseline before implementation: **72 workspace tests passed**, 0 failed.
+- Final `cargo fmt --check`: **PASS**, exit code 0.
+- Final `cargo check --workspace`: **PASS**, exit code 0.
+- Final `cargo test --workspace`: **PASS**, exit code 0; **87 passed**, 0 failed (**15 added**).
+- Final `cargo clippy --workspace --all-targets -- -D warnings`: **PASS**, exit code 0.
+- Live smoke: `silber gather example.com --records A,AAAA,MX,NS,TXT,CNAME --json` used the configured system resolver, returned nine records across six queries plus four resolved IPs, represented CNAME as no records, persisted the assessment/report to a temporary SQLite database, and retrieved the same result by assessment ID from `silber history`.
+- CLI/history and TUI persistence tests use temporary databases; DNS behavior tests use an injected mock resolver and do not depend on internet DNS.
+- Linux, macOS, and Android/Termux were not runtime-tested for this milestone.

@@ -2,9 +2,13 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use silber_common::{AppConfig, SilberError, SystemInfo, BANNER, VERSION};
+use silber_core::info_gathering::{
+    gather_async, DnsLookupStatus, DnsRecordType, DEFAULT_RECORD_TYPES,
+};
 use silber_core::network::{check_network, parse_ports, NetworkFindingOutcome, DEFAULT_PORTS};
 use silber_core::reporting::{
-    assessment_status, network_assessment_report, system_audit_report, web_assessment_report,
+    assessment_status, information_gathering_report, network_assessment_report,
+    system_audit_report, web_assessment_report,
 };
 use silber_core::system::{
     audit_system, hash_file, inspect_file, system_details, verify_file_hash, AuditCoverage,
@@ -75,6 +79,17 @@ enum Commands {
     Network {
         #[command(subcommand)]
         command: NetworkCommands,
+    },
+    /// Gather bounded DNS records and IP classification for an explicit target
+    Gather {
+        /// Explicit domain name or IPv4/IPv6 address
+        target: String,
+        /// Comma-separated DNS record types (A,AAAA,MX,NS,TXT,CNAME)
+        #[arg(long, default_value = "A,AAAA,MX,NS,TXT,CNAME")]
+        records: String,
+        /// Output the persisted structured assessment as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Launch the interactive terminal UI
     Tui,
@@ -194,6 +209,11 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
         Some(Commands::System { command }) => run_system(command).await,
         Some(Commands::Web { command }) => run_web(command, cli.mode).await,
         Some(Commands::Network { command }) => run_network(command, cli.mode).await,
+        Some(Commands::Gather {
+            target,
+            records,
+            json,
+        }) => run_gather(&target, &records, json).await,
         Some(Commands::Tui) => silber_tui::run_tui(),
         Some(Commands::History {
             id,
@@ -214,6 +234,94 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
             silber_api::serve(bind).await
         }
     }
+}
+
+async fn run_gather(target: &str, records: &str, json: bool) -> silber_common::Result<()> {
+    let record_types = parse_dns_record_types(records)?;
+    let report = gather_async(target, &record_types).await?;
+    let source_result = serde_json::to_value(&report)
+        .map_err(|error| SilberError::Config(format!("serialize DNS result: {error}")))?;
+    let assessment_report = information_gathering_report(&report)?;
+    let saved = persist_assessment(
+        "information_gathering",
+        &report.target,
+        assessment_report,
+        source_result,
+    )
+    .await?;
+
+    if json {
+        let output = serde_json::to_string_pretty(&saved)
+            .map_err(|error| SilberError::Config(format!("serialize saved assessment: {error}")))?;
+        println!("{output}");
+        return Ok(());
+    }
+
+    println!("Information Gathering");
+    println!("Assessment ID: {}", saved.id);
+    println!("Target: {} ({:?})", report.target, report.target_kind);
+    println!("Generated: {}", report.generated_at);
+    for record in &report.dns_records {
+        let tag = match record.status {
+            DnsLookupStatus::Found => "FOUND",
+            DnsLookupStatus::NoRecords => "NO_RECORDS",
+            DnsLookupStatus::NxDomain => "NXDOMAIN",
+            DnsLookupStatus::ServFail => "SERVFAIL",
+            DnsLookupStatus::TimedOut => "TIMEOUT",
+            DnsLookupStatus::ResolverError => "RESOLVER_ERROR",
+            DnsLookupStatus::NotApplicable => "NOT_APPLICABLE",
+        };
+        println!("  [{}] {}", tag, record.record_type.as_str());
+        for value in &record.records {
+            println!("      {value}");
+        }
+        if let Some(error) = &record.error {
+            println!("      error: {error}");
+        }
+    }
+    for classification in &report.ip_classifications {
+        println!(
+            "  IP: {} | {} | {}",
+            classification.ip, classification.family, classification.kind
+        );
+    }
+    Ok(())
+}
+
+fn parse_dns_record_types(value: &str) -> silber_common::Result<Vec<DnsRecordType>> {
+    let mut record_types = Vec::new();
+    for item in value.split(',') {
+        let record_type = match item.trim().to_ascii_uppercase().as_str() {
+            "A" => DnsRecordType::A,
+            "AAAA" => DnsRecordType::Aaaa,
+            "MX" => DnsRecordType::Mx,
+            "NS" => DnsRecordType::Ns,
+            "TXT" => DnsRecordType::Txt,
+            "CNAME" => DnsRecordType::Cname,
+            _ => {
+                return Err(SilberError::Validation(format!(
+                    "unsupported DNS record type: {}",
+                    item.trim()
+                )))
+            }
+        };
+        record_types.push(record_type);
+    }
+    if record_types.is_empty() || record_types.len() > DEFAULT_RECORD_TYPES.len() {
+        return Err(SilberError::Validation(
+            "select between one and six DNS record types".into(),
+        ));
+    }
+    if record_types
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        != record_types.len()
+    {
+        return Err(SilberError::Validation("duplicate DNS record type".into()));
+    }
+    Ok(record_types)
 }
 
 async fn run_system(command: SystemCommands) -> silber_common::Result<()> {

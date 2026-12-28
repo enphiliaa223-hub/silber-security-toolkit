@@ -91,7 +91,7 @@ mod tests {
                 ModuleId::SystemSecurity | ModuleId::WebSecurity | ModuleId::NetworkSecurity => {
                     ModuleStatus::Ready
                 }
-                ModuleId::InformationGathering => ModuleStatus::Partial,
+                ModuleId::InformationGathering => ModuleStatus::Ready,
                 ModuleId::VulnerabilityAssessment | ModuleId::LearningLab => {
                     ModuleStatus::PendingImplementation
                 }
@@ -114,7 +114,7 @@ mod tests {
         let info = registry
             .get(ModuleId::InformationGathering)
             .expect("info gathering module");
-        assert_eq!(info.descriptor().status, ModuleStatus::Partial);
+        assert_eq!(info.descriptor().status, ModuleStatus::Ready);
         let err = info.execute("").unwrap_err();
         assert!(matches!(err, SilberError::Validation(_)));
 

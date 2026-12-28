@@ -12,9 +12,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Terminal;
 use silber_common::{ModuleId, Result, SystemInfo, BANNER, VERSION};
+use silber_core::info_gathering::{
+    gather_async, DnsLookupStatus, DEFAULT_RECORD_TYPES, MAX_HOST_INPUT_BYTES,
+};
 use silber_core::network::{check_network, NetworkFindingOutcome, DEFAULT_PORTS};
 use silber_core::reporting::{
-    assessment_status, network_assessment_report, system_audit_report, web_assessment_report,
+    assessment_status, information_gathering_report, network_assessment_report,
+    system_audit_report, web_assessment_report,
 };
 use silber_core::system::{audit_system, AuditCoverage, FindingOutcome};
 use silber_core::web::{scan_url, WebFindingOutcome};
@@ -48,6 +52,40 @@ pub enum ExperienceMode {
     Advanced,
 }
 
+fn render_information_gathering_prompt(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    input: &str,
+    mode: ExperienceMode,
+) {
+    let hint = match mode {
+        ExperienceMode::Beginner => {
+            "Beginner tip: Enter an authorized domain or IP. Lookups are read-only and bounded."
+        }
+        ExperienceMode::Intermediate => "Enter a domain name or IPv4/IPv6 address.",
+        ExperienceMode::Advanced => "Target (A, AAAA, MX, NS, TXT, CNAME; max 3s per DNS query):",
+    };
+    let text = vec![
+        Line::from(Span::styled(hint, Style::default().fg(Color::Gray))),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "TARGET > ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(input, Style::default().fg(Color::White)),
+            Span::styled("_", Style::default().fg(Color::Red)),
+        ]),
+    ];
+    let widget = Paragraph::new(text).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title("Information Gathering Target")
+            .border_style(Style::default().fg(Color::Red)),
+    );
+    frame.render_widget(widget, area);
+}
+
 impl ExperienceMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -72,6 +110,9 @@ enum Screen {
         input: String,
     },
     NetworkPrompt {
+        input: String,
+    },
+    InformationGatheringPrompt {
         input: String,
     },
     Running {
@@ -183,6 +224,9 @@ pub fn run_tui() -> Result<()> {
                 Screen::NetworkPrompt { input } => {
                     render_network_prompt(frame, chunks[2], input, mode)
                 }
+                Screen::InformationGatheringPrompt { input } => {
+                    render_information_gathering_prompt(frame, chunks[2], input, mode)
+                }
                 Screen::Running { title, tick, .. } => {
                     render_running(frame, chunks[2], title, *tick)
                 }
@@ -273,6 +317,31 @@ pub fn run_tui() -> Result<()> {
                                 break;
                             }
                         }
+                    }
+                    _ => {}
+                },
+                Screen::InformationGatheringPrompt { input } => match key.code {
+                    KeyCode::Esc => {
+                        status_msg = "Cancelled Information Gathering.".to_string();
+                        screen = Screen::Menu;
+                    }
+                    KeyCode::Backspace => {
+                        input.pop();
+                    }
+                    KeyCode::Enter => {
+                        let target = input.trim().to_string();
+                        if target.is_empty() {
+                            status_msg = "Enter a domain name or IP address.".to_string();
+                        } else {
+                            screen = start_information_gathering(target, mode);
+                            status_msg = "Running bounded DNS information gathering...".to_string();
+                        }
+                    }
+                    KeyCode::Char(c) if input.len() < MAX_HOST_INPUT_BYTES => {
+                        input.push(c);
+                    }
+                    KeyCode::Char(_) => {
+                        status_msg = "Target input exceeds the maximum length.".to_string();
                     }
                     _ => {}
                 },
@@ -424,14 +493,11 @@ fn handle_menu_selection(
             *status_msg = "Running read-only System Security audit...".to_string();
         }
         "04" => {
-            *screen = Screen::Results {
-                title: "Information Gathering (Partial)".to_string(),
-                lines: vec![
-                    "Passive DNS resolution and IP classification are implemented.".to_string(),
-                    "CLI and TUI execution flows are scheduled for a later milestone.".to_string(),
-                ],
-                scroll: 0,
+            *screen = Screen::InformationGatheringPrompt {
+                input: String::new(),
             };
+            *status_msg = "Enter a domain name or IP address; DNS lookup is read-only and bounded."
+                .to_string();
         }
         "07" => {
             *screen = start_history_load();
@@ -663,6 +729,87 @@ fn start_network_check(target: String, mode: ExperienceMode) -> Screen {
     }
 }
 
+fn start_information_gathering(target: String, mode: ExperienceMode) -> Screen {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let report_result = {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string());
+            match runtime {
+                Ok(runtime) => runtime
+                    .block_on(gather_async(&target, DEFAULT_RECORD_TYPES))
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            }
+        };
+        let result = report_result.map(|report| {
+            let persistence = serde_json::to_value(&report)
+                .map_err(|error| error.to_string())
+                .and_then(|source| {
+                    let stored_report =
+                        information_gathering_report(&report).map_err(|error| error.to_string())?;
+                    persist_tui_assessment(
+                        "information_gathering",
+                        &report.target,
+                        stored_report,
+                        source,
+                    )
+                });
+            let mut lines = vec![
+                format!("Target: {} ({:?})", report.target, report.target_kind),
+                format!("Resolved IPs: {}", report.resolved_ips.join(", ")),
+                format!("DNS record types queried: {}", report.dns_records.len()),
+                String::new(),
+            ];
+            match persistence {
+                Ok(saved) => lines.insert(0, format!("Assessment ID: {}", saved.id)),
+                Err(error) => lines.insert(
+                    0,
+                    format!("PERSISTENCE FAILED: assessment result was not saved: {error}"),
+                ),
+            }
+            for record in &report.dns_records {
+                let tag = match record.status {
+                    DnsLookupStatus::Found => "FOUND",
+                    DnsLookupStatus::NoRecords => "NO_RECORDS",
+                    DnsLookupStatus::NxDomain => "NXDOMAIN",
+                    DnsLookupStatus::ServFail => "SERVFAIL",
+                    DnsLookupStatus::TimedOut => "TIMEOUT",
+                    DnsLookupStatus::ResolverError => "RESOLVER_ERROR",
+                    DnsLookupStatus::NotApplicable => "NOT_APPLICABLE",
+                };
+                lines.push(format!("[{tag}] {}", record.record_type.as_str()));
+                lines.extend(record.records.iter().map(|record| format!("  {record}")));
+                if let Some(error) = &record.error {
+                    lines.push(format!("  error: {error}"));
+                }
+            }
+            lines.push(String::new());
+            for finding in &report.findings {
+                lines.push(format!(
+                    "[{}] {} ({:?})",
+                    finding.outcome, finding.id, finding.severity
+                ));
+                if mode != ExperienceMode::Advanced
+                    || finding.outcome == "NotEvaluated"
+                    || finding.outcome == "NxDomain"
+                {
+                    lines.push(format!("  evidence: {}", finding.evidence));
+                }
+            }
+            lines
+        });
+        let _ = tx.send(result);
+    });
+    Screen::Running {
+        title: "Information Gathering".to_string(),
+        tick: 0,
+        rx,
+    }
+}
+
 fn persist_tui_assessment(
     module_id: &str,
     target: &str,
@@ -805,7 +952,7 @@ fn render_history_list(
 ) {
     if records.is_empty() {
         let empty = Paragraph::new(
-            "No saved assessments yet.\nRun a System, Web, or Network assessment first.",
+            "No saved assessments yet.\nRun a System, Web, Network, or Information Gathering assessment first.",
         )
         .block(
             Block::default()
@@ -1131,10 +1278,27 @@ mod tests {
         assert_eq!(module_badge(&registry, "01"), "[READY]");
         assert_eq!(module_badge(&registry, "02"), "[READY]");
         assert_eq!(module_badge(&registry, "03"), "[READY]");
-        assert_eq!(module_badge(&registry, "04"), "[PARTIAL]");
+        assert_eq!(module_badge(&registry, "04"), "[READY]");
         assert_eq!(module_badge(&registry, "05"), "[PENDING]");
         assert_eq!(module_badge(&registry, "06"), "[PENDING]");
         assert_eq!(module_badge(&registry, "00"), "");
+    }
+
+    #[test]
+    fn information_gathering_menu_opens_target_prompt() {
+        let mut screen = Screen::Menu;
+        let mut status = String::new();
+        assert!(!handle_menu_selection(
+            "04",
+            ExperienceMode::Beginner,
+            &mut screen,
+            &mut status
+        ));
+        assert!(matches!(
+            screen,
+            Screen::InformationGatheringPrompt { ref input } if input.is_empty()
+        ));
+        assert!(status.contains("domain name or IP address"));
     }
 
     #[test]
@@ -1227,5 +1391,57 @@ mod tests {
         assert!(history_detail_lines(&history[0])
             .iter()
             .any(|line| line.contains("NET-DNS-RESOLVE")));
+    }
+
+    #[test]
+    fn information_gathering_report_persists_and_reopens_through_history() {
+        let temp = TempDir::new();
+        let source = silber_core::info_gathering::InfoReport {
+            target: "127.0.0.1".to_string(),
+            target_kind: silber_core::info_gathering::TargetKind::Ipv4,
+            generated_at: chrono::Utc::now().to_rfc3339(),
+            resolved_ips: vec!["127.0.0.1".to_string()],
+            ip_classifications: vec![silber_core::info_gathering::IpClassification {
+                ip: "127.0.0.1".to_string(),
+                family: "IPv4".to_string(),
+                kind: "loopback".to_string(),
+            }],
+            dns_records: vec![silber_core::info_gathering::DnsRecordResult {
+                record_type: silber_core::info_gathering::DnsRecordType::A,
+                status: silber_core::info_gathering::DnsLookupStatus::NotApplicable,
+                records: vec![],
+                error: None,
+            }],
+            findings: vec![silber_core::info_gathering::InfoFinding {
+                id: "INFO-DNS-A".to_string(),
+                title: "DNS A lookup".to_string(),
+                description: "Not queried for an IP target.".to_string(),
+                severity: Severity::Informational,
+                evidence: "A lookup not applicable.".to_string(),
+                outcome: "NotApplicable".to_string(),
+                remediation: "No security conclusion is inferred.".to_string(),
+            }],
+        };
+        let report =
+            information_gathering_report(&source).expect("Information Gathering report converts");
+        let saved = persist_tui_assessment_at(
+            &temp.database(),
+            "information_gathering",
+            &source.target,
+            report,
+            serde_json::to_value(&source).expect("source serializes"),
+        )
+        .expect("TUI persists Information Gathering");
+        let history = load_history_from(&temp.database()).expect("TUI history loads");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, saved.id);
+        assert_eq!(history[0].module_id, "information_gathering");
+        assert_eq!(
+            history[0].result.as_ref().unwrap()["resolved_ips"][0],
+            "127.0.0.1"
+        );
+        assert!(history_detail_lines(&history[0])
+            .iter()
+            .any(|line| line.contains("INFO-DNS-A")));
     }
 }

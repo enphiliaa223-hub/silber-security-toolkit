@@ -1,5 +1,12 @@
 # SILBER Security Toolkit — Changelog
 
+## Milestone D — Information Gathering
+- Replaced the unbounded `ToSocketAddrs` placeholder with validated domain/IP targets and bounded A, AAAA, MX, NS, TXT, and CNAME queries using the host-configured Hickory resolver.
+- DNS empty answers, NXDOMAIN, SERVFAIL, timeouts, and resolver errors remain distinct in structured results; returned records and IP classifications become informational findings.
+- Added `silber gather` and a background TUI target flow; both persist the raw result and reconstructed report through the existing SQLite history.
+- Added mock-resolver, validation, report-adapter, CLI persistence/history, and TUI history/state tests.
+- Windows x86_64 final gates passed: 87 tests, formatting/check/strict Clippy clean; live configured-resolver smoke returned A, AAAA, MX, NS, and TXT data and persisted its report for history retrieval.
+
 ## Milestone C — End-to-End Storage Integration
 - Added a backward-compatible SQLite migration for full report and original module-result JSON persistence.
 - Added transaction-backed assessment storage, ID retrieval, filtered bounded history queries, and legacy metadata-only support.

@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use silber_common::{Result, SilberError};
 use silber_report::{AssessmentReport, Finding};
 
+use crate::info_gathering::InfoReport;
 use crate::network::NetworkReport;
 use crate::system::AuditReport;
 use crate::web::WebReport;
@@ -152,6 +153,50 @@ pub fn network_assessment_report(source: &NetworkReport) -> Result<AssessmentRep
     Ok(report)
 }
 
+pub fn information_gathering_report(source: &InfoReport) -> Result<AssessmentReport> {
+    let findings = source
+        .findings
+        .iter()
+        .map(|finding| Finding {
+            id: Some(finding.id.clone()),
+            title: finding.title.clone(),
+            severity: finding.severity,
+            outcome: Some(finding.outcome.clone()),
+            evidence: finding.evidence.clone(),
+            explanation: finding.description.clone(),
+            remediation: finding.remediation.clone(),
+        })
+        .collect();
+    let mut report = report_base(
+        "Information Gathering Assessment",
+        parse_timestamp(&source.generated_at)?,
+        std::env::consts::OS,
+        &source.target,
+        findings,
+        vec![
+            format!("Target kind: {:?}", source.target_kind),
+            format!("Resolved IP addresses: {}", source.resolved_ips.join(", ")),
+            format!("DNS record lookups: {}", source.dns_records.len()),
+            format!(
+                "DNS records returned: {}",
+                source
+                    .dns_records
+                    .iter()
+                    .map(|record| record.records.len())
+                    .sum::<usize>()
+            ),
+        ],
+        vec![
+            "DNS responses and address classifications are observations, not vulnerability or ownership determinations."
+                .to_string(),
+            "Resolver uses the host system configuration; external reputation, geolocation, and WHOIS sources are not queried."
+                .to_string(),
+        ],
+    );
+    report.module_id = Some("information_gathering".to_string());
+    Ok(report)
+}
+
 fn report_base(
     assessment_name: &str,
     timestamp: DateTime<Utc>,
@@ -200,6 +245,49 @@ mod tests {
                 Some(original.outcome.as_str())
             );
             assert_eq!(converted.evidence, original.evidence);
+        }
+    }
+
+    #[test]
+    fn information_gathering_adapter_preserves_dns_errors_and_observations() {
+        let source = InfoReport {
+            target: "example.com".to_string(),
+            target_kind: crate::info_gathering::TargetKind::Domain,
+            generated_at: Utc::now().to_rfc3339(),
+            resolved_ips: vec!["192.0.2.1".to_string()],
+            ip_classifications: vec![],
+            dns_records: vec![crate::info_gathering::DnsRecordResult {
+                record_type: crate::info_gathering::DnsRecordType::A,
+                status: crate::info_gathering::DnsLookupStatus::Found,
+                records: vec!["192.0.2.1".to_string()],
+                error: None,
+            }],
+            findings: vec![crate::info_gathering::InfoFinding {
+                id: "INFO-DNS-A".to_string(),
+                title: "DNS A lookup".to_string(),
+                description: "Read-only A record lookup.".to_string(),
+                severity: silber_common::Severity::Informational,
+                evidence: "192.0.2.1".to_string(),
+                outcome: "Observed".to_string(),
+                remediation: "No security conclusion is inferred from DNS data alone.".to_string(),
+            }],
+        };
+        let report = information_gathering_report(&source).expect("report conversion");
+        assert_eq!(report.module_id.as_deref(), Some("information_gathering"));
+        assert_eq!(report.authorized_scope, "example.com");
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].id.as_deref(), Some("INFO-DNS-A"));
+        assert_eq!(report.findings[0].evidence, "192.0.2.1");
+        assert_eq!(report.findings[0].outcome.as_deref(), Some("Observed"));
+        for format in [
+            silber_report::ReportFormat::Json,
+            silber_report::ReportFormat::Markdown,
+            silber_report::ReportFormat::Html,
+            silber_report::ReportFormat::Csv,
+        ] {
+            let rendered = report.render(format).expect("report renders");
+            assert!(rendered.contains("192.0.2.1"));
+            assert!(rendered.contains("INFO-DNS-A"));
         }
     }
 }
