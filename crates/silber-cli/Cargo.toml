@@ -16,6 +16,8 @@ serde_json.workspace = true
 silber-api = { path = "../silber-api" }
 silber-common = { path = "../silber-common" }
 silber-core = { path = "../silber-core" }
+silber-report = { path = "../silber-report" }
+silber-storage = { path = "../silber-storage" }
 silber-tui = { path = "../silber-tui" }
 tokio.workspace = true
 tracing-subscriber.workspace = true

@@ -8,6 +8,11 @@ description.workspace = true
 
 [dependencies]
 crossterm.workspace = true
+chrono.workspace = true
 ratatui.workspace = true
+serde_json.workspace = true
 silber-common = { path = "../silber-common" }
 silber-core = { path = "../silber-core" }
+silber-report = { path = "../silber-report" }
+silber-storage = { path = "../silber-storage" }
+tokio.workspace = true

@@ -9,9 +9,9 @@ description.workspace = true
 [dependencies]
 chrono.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 silber-common = { path = "../silber-common" }
+silber-report = { path = "../silber-report" }
 sqlx.workspace = true
 tokio.workspace = true
-
-[dev-dependencies]
 uuid.workspace = true

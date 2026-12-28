@@ -13,9 +13,14 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wra
 use ratatui::Terminal;
 use silber_common::{ModuleId, Result, SystemInfo, BANNER, VERSION};
 use silber_core::network::{check_network, NetworkFindingOutcome, DEFAULT_PORTS};
+use silber_core::reporting::{
+    assessment_status, network_assessment_report, system_audit_report, web_assessment_report,
+};
 use silber_core::system::{audit_system, AuditCoverage, FindingOutcome};
 use silber_core::web::{scan_url, WebFindingOutcome};
 use silber_core::{ModuleRegistry, ModuleStatus};
+use silber_report::AssessmentReport;
+use silber_storage::{AssessmentRecord, HistoryQuery, Storage};
 use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -73,6 +78,19 @@ enum Screen {
         title: String,
         tick: usize,
         rx: mpsc::Receiver<std::result::Result<Vec<String>, String>>,
+    },
+    HistoryLoading {
+        rx: mpsc::Receiver<std::result::Result<Vec<AssessmentRecord>, String>>,
+    },
+    HistoryList {
+        records: Vec<AssessmentRecord>,
+        selected: usize,
+    },
+    HistoryDetail {
+        records: Vec<AssessmentRecord>,
+        selected: usize,
+        lines: Vec<String>,
+        scroll: u16,
     },
     Results {
         title: String,
@@ -137,6 +155,7 @@ pub fn run_tui() -> Result<()> {
                 }
             }
         }
+        poll_history_loading(&mut screen, &mut status_msg);
 
         terminal.draw(|frame| {
             let area = frame.area();
@@ -167,6 +186,19 @@ pub fn run_tui() -> Result<()> {
                 Screen::Running { title, tick, .. } => {
                     render_running(frame, chunks[2], title, *tick)
                 }
+                Screen::HistoryLoading { .. } => {
+                    render_running(frame, chunks[2], "Loading Assessment History", 0)
+                }
+                Screen::HistoryList { records, selected } => {
+                    render_history_list(frame, chunks[2], records, *selected)
+                }
+                Screen::HistoryDetail { lines, scroll, .. } => render_results(
+                    frame,
+                    chunks[2],
+                    "Assessment History Detail",
+                    lines,
+                    *scroll,
+                ),
                 Screen::Results {
                     title,
                     lines,
@@ -185,7 +217,10 @@ pub fn run_tui() -> Result<()> {
             frame.render_widget(footer, chunks[3]);
         })?;
 
-        let poll_timeout = if matches!(screen, Screen::Running { .. }) {
+        let poll_timeout = if matches!(
+            screen,
+            Screen::Running { .. } | Screen::HistoryLoading { .. }
+        ) {
             Duration::from_millis(80)
         } else {
             Duration::from_millis(250)
@@ -285,12 +320,59 @@ pub fn run_tui() -> Result<()> {
                     }
                     _ => {}
                 },
-                Screen::Running { .. } => {
+                Screen::Running { .. } | Screen::HistoryLoading { .. } => {
                     if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-                        status_msg = "Returned to menu while background task finishes.".to_string();
+                        status_msg = "Returned to menu; background task may finish in background."
+                            .to_string();
                         screen = Screen::Menu;
                     }
                 }
+                Screen::HistoryList { records, selected } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('b') => {
+                        status_msg = "Returned to main menu.".to_string();
+                        screen = Screen::Menu;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected = move_history_selection(*selected, records.len(), 1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *selected = move_history_selection(*selected, records.len(), -1);
+                    }
+                    KeyCode::Enter if !records.is_empty() => {
+                        let lines = history_detail_lines(&records[*selected]);
+                        screen = Screen::HistoryDetail {
+                            records: records.clone(),
+                            selected: *selected,
+                            lines,
+                            scroll: 0,
+                        };
+                    }
+                    _ => {}
+                },
+                Screen::HistoryDetail {
+                    records,
+                    selected,
+                    lines: _,
+                    scroll,
+                } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') => {
+                        screen = Screen::HistoryList {
+                            records: records.clone(),
+                            selected: *selected,
+                        };
+                    }
+                    KeyCode::Char('q') => {
+                        status_msg = "Returned to main menu.".to_string();
+                        screen = Screen::Menu;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *scroll = scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *scroll = scroll.saturating_sub(1);
+                    }
+                    _ => {}
+                },
                 Screen::Results { scroll, .. } => match key.code {
                     KeyCode::Esc | KeyCode::Char('b') | KeyCode::Char('q') => {
                         status_msg = "Ready.".to_string();
@@ -352,16 +434,8 @@ fn handle_menu_selection(
             };
         }
         "07" => {
-            *screen = Screen::Results {
-                title: "Reports & History (Alpha)".to_string(),
-                lines: vec![
-                    "Use `silber web scan <url> --json` or `silber system audit` for CLI output."
-                        .to_string(),
-                    "Persistent TUI report history browser is scheduled for a post-Alpha release."
-                        .to_string(),
-                ],
-                scroll: 0,
-            };
+            *screen = start_history_load();
+            *status_msg = "Loading saved assessment history...".to_string();
         }
         "08" => {
             *screen = Screen::Results {
@@ -392,6 +466,13 @@ fn start_system_audit(mode: ExperienceMode) -> Screen {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let report = audit_system();
+        let result = serde_json::to_value(&report)
+            .map_err(|error| error.to_string())
+            .and_then(|source| {
+                let stored_report =
+                    system_audit_report(&report).map_err(|error| error.to_string())?;
+                persist_tui_assessment("system_security", "local system", stored_report, source)
+            });
         let mut lines = vec![
             format!(
                 "Platform: {} | Coverage: {}",
@@ -407,6 +488,13 @@ fn start_system_audit(mode: ExperienceMode) -> Screen {
             ),
             String::new(),
         ];
+        match result {
+            Ok(saved) => lines.insert(0, format!("Assessment ID: {}", saved.id)),
+            Err(error) => lines.insert(
+                0,
+                format!("PERSISTENCE FAILED: assessment result was not saved: {error}"),
+            ),
+        }
         for f in report.findings {
             let tag = match f.outcome {
                 FindingOutcome::Passed => "PASS",
@@ -436,6 +524,18 @@ fn start_web_scan(target: String, mode: ExperienceMode) -> Screen {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let res = scan_url(&target).map(|report| {
+            let persistence = serde_json::to_value(&report)
+                .map_err(|error| error.to_string())
+                .and_then(|source| {
+                    let stored_report =
+                        web_assessment_report(&report).map_err(|error| error.to_string())?;
+                    persist_tui_assessment(
+                        "web_security",
+                        &report.requested_url,
+                        stored_report,
+                        source,
+                    )
+                });
             let status = report
                 .responses
                 .last()
@@ -453,6 +553,13 @@ fn start_web_scan(target: String, mode: ExperienceMode) -> Screen {
                 ),
                 String::new(),
             ];
+            match persistence {
+                Ok(saved) => lines.insert(0, format!("Assessment ID: {}", saved.id)),
+                Err(error) => lines.insert(
+                    0,
+                    format!("PERSISTENCE FAILED: assessment result was not saved: {error}"),
+                ),
+            }
             for f in report.findings {
                 let tag = match f.outcome {
                     WebFindingOutcome::Passed => "PASS",
@@ -485,6 +592,18 @@ fn start_network_check(target: String, mode: ExperienceMode) -> Screen {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let res = check_network(&target, DEFAULT_PORTS).map(|report| {
+            let persistence = serde_json::to_value(&report)
+                .map_err(|error| error.to_string())
+                .and_then(|source| {
+                    let stored_report =
+                        network_assessment_report(&report).map_err(|error| error.to_string())?;
+                    persist_tui_assessment(
+                        "network_security",
+                        &report.target_host,
+                        stored_report,
+                        source,
+                    )
+                });
             let mut lines = vec![
                 format!("Target Host: {}", report.target_host),
                 format!("Resolved IPs: {}", report.resolved_ips.join(", ")),
@@ -496,6 +615,13 @@ fn start_network_check(target: String, mode: ExperienceMode) -> Screen {
                 ),
                 String::new(),
             ];
+            match persistence {
+                Ok(saved) => lines.insert(0, format!("Assessment ID: {}", saved.id)),
+                Err(error) => lines.insert(
+                    0,
+                    format!("PERSISTENCE FAILED: assessment result was not saved: {error}"),
+                ),
+            }
             for obs in &report.ports_checked {
                 lines.push(format!(
                     "Port {:>5} ({}) : {}",
@@ -535,6 +661,184 @@ fn start_network_check(target: String, mode: ExperienceMode) -> Screen {
         tick: 0,
         rx,
     }
+}
+
+fn persist_tui_assessment(
+    module_id: &str,
+    target: &str,
+    report: AssessmentReport,
+    source_result: serde_json::Value,
+) -> std::result::Result<AssessmentRecord, String> {
+    let path = silber_storage::configured_database_path().map_err(|error| error.to_string())?;
+    persist_tui_assessment_at(&path, module_id, target, report, source_result)
+}
+
+fn persist_tui_assessment_at(
+    path: &std::path::Path,
+    module_id: &str,
+    target: &str,
+    report: AssessmentReport,
+    source_result: serde_json::Value,
+) -> std::result::Result<AssessmentRecord, String> {
+    let status = assessment_status(&report);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let storage = Storage::connect(path)
+            .await
+            .map_err(|error| error.to_string())?;
+        storage
+            .save_assessment(module_id, target, status, report, source_result)
+            .await
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn load_history_from(path: &std::path::Path) -> std::result::Result<Vec<AssessmentRecord>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let storage = Storage::connect(path)
+            .await
+            .map_err(|error| error.to_string())?;
+        storage
+            .query_assessments(&HistoryQuery {
+                limit: 100,
+                ..HistoryQuery::default()
+            })
+            .await
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn poll_history_loading(screen: &mut Screen, status_msg: &mut String) {
+    if let Screen::HistoryLoading { rx } = screen {
+        match rx.try_recv() {
+            Ok(Ok(records)) => {
+                if records.is_empty() {
+                    *status_msg = "No saved assessments found.".to_string();
+                } else {
+                    *status_msg = format!(
+                        "{} saved assessment(s). Enter opens details.",
+                        records.len()
+                    );
+                }
+                *screen = Screen::HistoryList {
+                    records,
+                    selected: 0,
+                };
+            }
+            Ok(Err(err)) => {
+                *status_msg = format!("History load failed: {err}");
+                *screen = Screen::Results {
+                    title: "History Error".to_string(),
+                    lines: vec![format!("History load failed: {err}")],
+                    scroll: 0,
+                };
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *status_msg = "History worker terminated unexpectedly.".to_string();
+                *screen = Screen::Menu;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+fn start_history_load() -> Screen {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = silber_storage::configured_database_path()
+            .map_err(|error| error.to_string())
+            .and_then(|path| load_history_from(&path));
+        let _ = tx.send(result);
+    });
+    Screen::HistoryLoading { rx }
+}
+
+fn history_detail_lines(record: &AssessmentRecord) -> Vec<String> {
+    let mut lines = vec![
+        format!("Assessment ID: {}", record.id),
+        format!("Module: {}", record.module_id),
+        format!("Status: {}", record.status),
+        format!("Target: {}", record.target),
+        format!("Created: {}", record.created_at.to_rfc3339()),
+        String::new(),
+    ];
+    if let Some(report) = &record.report {
+        match report.render(silber_report::ReportFormat::Markdown) {
+            Ok(rendered) => lines.extend(rendered.lines().map(str::to_string)),
+            Err(error) => lines.push(format!("Report rendering failed: {error}")),
+        }
+    } else {
+        lines.push("Full report unavailable for this legacy metadata-only assessment.".into());
+    }
+    lines
+}
+
+fn move_history_selection(selected: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if delta < 0 {
+        if selected == 0 {
+            len - 1
+        } else {
+            selected - 1
+        }
+    } else if selected + 1 >= len {
+        0
+    } else {
+        selected + 1
+    }
+}
+
+fn render_history_list(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    records: &[AssessmentRecord],
+    selected: usize,
+) {
+    if records.is_empty() {
+        let empty = Paragraph::new(
+            "No saved assessments yet.\nRun a System, Web, or Network assessment first.",
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Assessment History")
+                .border_style(Style::default().fg(Color::Red)),
+        )
+        .wrap(Wrap { trim: false });
+        frame.render_widget(empty, area);
+        return;
+    }
+    let items = records.iter().map(|record| {
+        ListItem::new(format!(
+            "{} | {} | {} | {}",
+            record.id, record.module_id, record.status, record.target
+        ))
+    });
+    let mut state = ListState::default();
+    state.select(Some(selected.min(records.len() - 1)));
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Assessment History (Enter: details, Esc: menu)")
+                .border_style(Style::default().fg(Color::Red)),
+        )
+        .highlight_style(
+            Style::default()
+                .bg(Color::Red)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 fn render_network_prompt(
@@ -778,6 +1082,34 @@ fn render_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use silber_common::Severity;
+    use silber_report::Finding;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("silber-tui-test-{}-{id}", std::process::id()));
+            fs::create_dir_all(&path).expect("temporary TUI database directory");
+            Self(path)
+        }
+
+        fn database(&self) -> std::path::PathBuf {
+            self.0.join("history.sqlite")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn menu_contains_nine_entries_ending_with_exit() {
@@ -803,5 +1135,97 @@ mod tests {
         assert_eq!(module_badge(&registry, "05"), "[PENDING]");
         assert_eq!(module_badge(&registry, "06"), "[PENDING]");
         assert_eq!(module_badge(&registry, "00"), "");
+    }
+
+    #[test]
+    fn history_selection_wraps_and_handles_empty_lists() {
+        assert_eq!(move_history_selection(0, 3, -1), 2);
+        assert_eq!(move_history_selection(2, 3, 1), 0);
+        assert_eq!(move_history_selection(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn history_loading_poll_transitions_to_empty_list_state() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(Vec::new())).expect("history result queued");
+        let mut screen = Screen::HistoryLoading { rx };
+        let mut status = String::new();
+        poll_history_loading(&mut screen, &mut status);
+        assert!(matches!(
+            screen,
+            Screen::HistoryList {
+                records,
+                selected: 0
+            } if records.is_empty()
+        ));
+        assert!(status.contains("No saved assessments"));
+    }
+
+    #[test]
+    fn history_detail_labels_legacy_metadata_without_fabricating_findings() {
+        let record = AssessmentRecord {
+            id: "legacy-id".to_string(),
+            module_id: "web_security".to_string(),
+            target: "http://127.0.0.1/".to_string(),
+            status: "recorded".to_string(),
+            created_at: chrono::Utc::now(),
+            report: None,
+            result: None,
+        };
+        let lines = history_detail_lines(&record);
+        assert!(lines.iter().any(|line| line.contains("legacy-id")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("unavailable for this legacy")));
+    }
+
+    #[test]
+    fn tui_persistence_and_history_helpers_roundtrip_real_report_data() {
+        let temp = TempDir::new();
+        let report = AssessmentReport {
+            assessment_id: None,
+            module_id: None,
+            status: None,
+            assessment_name: "Local network check".to_string(),
+            timestamp: chrono::Utc::now(),
+            platform: "Windows".to_string(),
+            authorized_scope: "127.0.0.1".to_string(),
+            analysis_methods: vec!["bounded local check".to_string()],
+            findings: vec![Finding {
+                id: Some("NET-DNS-RESOLVE".to_string()),
+                title: "Host resolution".to_string(),
+                severity: Severity::Informational,
+                outcome: Some("Passed".to_string()),
+                evidence: "127.0.0.1 resolved".to_string(),
+                explanation: "Local fixture".to_string(),
+                remediation: "None".to_string(),
+            }],
+            known_limitations: vec![],
+        };
+        let saved = persist_tui_assessment_at(
+            &temp.database(),
+            "network_security",
+            "127.0.0.1",
+            report,
+            serde_json::json!({"resolved_ips": ["127.0.0.1"]}),
+        )
+        .expect("TUI persistence succeeds");
+        let history = load_history_from(&temp.database()).expect("TUI history loads");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, saved.id);
+        assert_eq!(history[0].module_id, "network_security");
+        assert_eq!(
+            history[0].report.as_ref().unwrap().findings[0]
+                .id
+                .as_deref(),
+            Some("NET-DNS-RESOLVE")
+        );
+        assert_eq!(
+            history[0].result.as_ref().unwrap()["resolved_ips"][0],
+            "127.0.0.1"
+        );
+        assert!(history_detail_lines(&history[0])
+            .iter()
+            .any(|line| line.contains("NET-DNS-RESOLVE")));
     }
 }

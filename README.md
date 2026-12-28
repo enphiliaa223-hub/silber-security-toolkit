@@ -111,13 +111,27 @@ silber network check 127.0.0.1 --ports 80,443
 silber network check localhost --json
 ```
 
+### Assessment History
+
+System audits, Web scans, and Network checks persist their structured module result and generated report in local SQLite storage. Each completed CLI scan prints an assessment ID; Web and Network JSON output also includes it.
+
+```bash
+silber history
+silber history --module web_security --status completed_with_issues
+silber history <assessment-id>
+silber history <assessment-id> --format json
+silber history --limit 20 --offset 20
+```
+
+History pages are bounded to 100 records. The TUI's **Reports & History** menu lists saved assessments, supports keyboard selection, and displays report details. `SILBER_DATABASE_PATH` can override the default per-user local database path for isolated/test installations. Older metadata-only rows remain readable and are labeled as lacking a full report.
+
 ---
 
 ## Platform Verification Status
 
 | Platform | Verification Type | Status |
 | --- | --- | --- |
-| Windows x86_64 | Runtime (`cargo fmt`, `check`, `test` 56/56, `clippy`) | **Verified** |
+| Windows x86_64 | Runtime (workspace formatting, check, tests, Clippy) | **Verified** |
 | Linux | Runtime | Outstanding (CI configured) |
 | macOS | Runtime | Outstanding (CI configured) |
 | Android Termux | Compile-only (Phase 2A) / Phase 2B pending | Outstanding |
@@ -125,9 +139,9 @@ silber network check localhost --json
 ---
 
 ## Known Limitations (Alpha)
-- Only `System Security`, `Web Security`, and `Network Security` are implemented; remaining modules return `NotImplemented`.
+- Only System Audit, Web scans, and Network checks currently produce persisted assessment reports. System info/hash/inspect, Information Gathering, Vulnerability Assessment, and Learning Lab do not create assessment-history entries.
 - Windows `system audit` has `Partial` coverage for POSIX-only permission checks.
-- TUI `Reports & History` browser is deferred to post-Alpha; use `silber web scan <url> --json` for structured output.
+- Assessment history is local to the configured SQLite database; it is not synchronized or encrypted by SILBER.
 
 ---
 

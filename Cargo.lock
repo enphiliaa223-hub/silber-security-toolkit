@@ -1842,6 +1842,8 @@ dependencies = [
  "silber-api",
  "silber-common",
  "silber-core",
+ "silber-report",
+ "silber-storage",
  "silber-tui",
  "tokio",
  "tracing-subscriber",
@@ -1867,6 +1869,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "silber-common",
+ "silber-report",
  "ureq",
  "url",
  "webpki-roots 0.26.11",
@@ -1889,7 +1892,9 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
+ "serde_json",
  "silber-common",
+ "silber-report",
  "sqlx",
  "tokio",
  "uuid",
@@ -1899,10 +1904,15 @@ dependencies = [
 name = "silber-tui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crossterm",
  "ratatui",
+ "serde_json",
  "silber-common",
  "silber-core",
+ "silber-report",
+ "silber-storage",
+ "tokio",
 ]
 
 [[package]]

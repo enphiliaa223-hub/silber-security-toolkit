@@ -3,6 +3,7 @@
 pub mod info_gathering;
 pub mod learning_lab;
 pub mod network;
+pub mod reporting;
 pub mod system;
 pub mod vulnerability_assessment;
 pub mod web;

@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 silber-common = { path = "../silber-common" }
+silber-report = { path = "../silber-report" }
 ureq.workspace = true
 url.workspace = true
 webpki-roots.workspace = true

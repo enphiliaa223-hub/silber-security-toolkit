@@ -1,5 +1,13 @@
 # SILBER Security Toolkit — Changelog
 
+## Milestone C — End-to-End Storage Integration
+- Added a backward-compatible SQLite migration for full report and original module-result JSON persistence.
+- Added transaction-backed assessment storage, ID retrieval, filtered bounded history queries, and legacy metadata-only support.
+- Connected actual System Audit, Web, and Network CLI/TUI executions to report generation and local persistence.
+- Added CLI history listing/detail rendering and TUI selectable history/detail screens.
+- Added tests for filters, pagination, empty/missing results, corrupt databases, duplicate IDs, report reconstruction, CLI workflows, and legacy schema migration.
+- Final Windows workspace gates passed: 72 tests, formatting/check/strict Clippy clean.
+
 ## Phase — Milestone B: Reporting Security & Completeness
 - Neutralized CSV spreadsheet formula prefixes and retained CSV quote escaping.
 - Expanded HTML reports to render assessment findings, severity, evidence, explanation, remediation, and known limitations.

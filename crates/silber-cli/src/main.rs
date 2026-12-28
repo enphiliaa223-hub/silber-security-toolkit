@@ -3,11 +3,16 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use silber_common::{AppConfig, SilberError, SystemInfo, BANNER, VERSION};
 use silber_core::network::{check_network, parse_ports, NetworkFindingOutcome, DEFAULT_PORTS};
+use silber_core::reporting::{
+    assessment_status, network_assessment_report, system_audit_report, web_assessment_report,
+};
 use silber_core::system::{
     audit_system, hash_file, inspect_file, system_details, verify_file_hash, AuditCoverage,
 };
 use silber_core::web::{scan_url_with, WebFindingOutcome, WebScanOptions};
 use silber_core::ModuleRegistry;
+use silber_report::{AssessmentReport, ReportFormat};
+use silber_storage::{HistoryQuery, Storage};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,6 +22,25 @@ enum CliMode {
     Beginner,
     Intermediate,
     Advanced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliReportFormat {
+    Json,
+    Markdown,
+    Html,
+    Csv,
+}
+
+impl From<CliReportFormat> for ReportFormat {
+    fn from(value: CliReportFormat) -> Self {
+        match value {
+            CliReportFormat::Json => Self::Json,
+            CliReportFormat::Markdown => Self::Markdown,
+            CliReportFormat::Html => Self::Html,
+            CliReportFormat::Csv => Self::Csv,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -54,6 +78,26 @@ enum Commands {
     },
     /// Launch the interactive terminal UI
     Tui,
+    /// List saved assessment history or display one assessment by ID
+    History {
+        /// Assessment ID to display; omit to list history
+        id: Option<String>,
+        /// Filter the list by module identifier
+        #[arg(long)]
+        module: Option<String>,
+        /// Filter the list by assessment status
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum records to display (1-100)
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        /// Number of matching records to skip
+        #[arg(long, default_value_t = 0)]
+        offset: i64,
+        /// Format used for a retrieved report
+        #[arg(long, value_enum, default_value_t = CliReportFormat::Markdown)]
+        format: CliReportFormat,
+    },
     /// Start the optional localhost-only API server
     Serve {
         /// Loopback bind address (default: 127.0.0.1:8787)
@@ -147,10 +191,18 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
             }
             Ok(())
         }
-        Some(Commands::System { command }) => run_system(command),
-        Some(Commands::Web { command }) => run_web(command, cli.mode),
-        Some(Commands::Network { command }) => run_network(command, cli.mode),
+        Some(Commands::System { command }) => run_system(command).await,
+        Some(Commands::Web { command }) => run_web(command, cli.mode).await,
+        Some(Commands::Network { command }) => run_network(command, cli.mode).await,
         Some(Commands::Tui) => silber_tui::run_tui(),
+        Some(Commands::History {
+            id,
+            module,
+            status,
+            limit,
+            offset,
+            format,
+        }) => run_history(id, module, status, limit, offset, format).await,
         Some(Commands::Serve { bind }) => {
             if !bind.ip().is_loopback() {
                 return Err(silber_common::SilberError::Config(
@@ -164,7 +216,7 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
     }
 }
 
-fn run_system(command: SystemCommands) -> silber_common::Result<()> {
+async fn run_system(command: SystemCommands) -> silber_common::Result<()> {
     match command {
         SystemCommands::Info => {
             let info = system_details();
@@ -221,6 +273,18 @@ fn run_system(command: SystemCommands) -> silber_common::Result<()> {
         },
         SystemCommands::Audit => {
             let report = audit_system();
+            let persistence = persist_assessment(
+                "system_security",
+                "local system",
+                system_audit_report(&report)?,
+                serde_json::to_value(&report).map_err(|e| SilberError::Config(e.to_string()))?,
+            )
+            .await
+            .map_err(|error| {
+                SilberError::Storage(format!(
+                    "assessment completed but could not be saved: {error}"
+                ))
+            });
             println!("System Audit");
             println!("Platform: {}", report.platform.as_str());
             println!("Coverage: {}", report.coverage.as_str());
@@ -251,6 +315,14 @@ fn run_system(command: SystemCommands) -> silber_common::Result<()> {
                 println!("  Evidence: {}", f.evidence);
                 println!("  Remediation: {}", f.remediation);
             }
+            println!(
+                "Assessment ID: {}",
+                persistence
+                    .as_ref()
+                    .map(|record| record.id.as_str())
+                    .unwrap_or("not saved")
+            );
+            persistence?;
             Ok(())
         }
         SystemCommands::Inspect { file } => {
@@ -283,12 +355,33 @@ fn run_system(command: SystemCommands) -> silber_common::Result<()> {
     }
 }
 
-fn run_web(command: WebCommands, mode: CliMode) -> silber_common::Result<()> {
+async fn run_web(command: WebCommands, mode: CliMode) -> silber_common::Result<()> {
     match command {
         WebCommands::Scan { url, port, json } => {
             let report = scan_url_with(&url, &WebScanOptions::default(), port)?;
+            let source =
+                serde_json::to_value(&report).map_err(|e| SilberError::Config(e.to_string()))?;
+            let persistence = persist_assessment(
+                "web_security",
+                &report.requested_url,
+                web_assessment_report(&report)?,
+                source.clone(),
+            )
+            .await
+            .map_err(|error| {
+                SilberError::Storage(format!(
+                    "web assessment completed but could not be saved: {error}"
+                ))
+            });
             if json {
-                let serialized = serde_json::to_string_pretty(&report)
+                let mut output = source;
+                if let (Some(fields), Ok(record)) = (output.as_object_mut(), persistence.as_ref()) {
+                    fields.insert(
+                        "assessment_id".to_string(),
+                        serde_json::Value::String(record.id.clone()),
+                    );
+                }
+                let serialized = serde_json::to_string_pretty(&output)
                     .map_err(|e| SilberError::Config(e.to_string()))?;
                 println!("{serialized}");
             } else {
@@ -298,6 +391,13 @@ fn run_web(command: WebCommands, mode: CliMode) -> silber_common::Result<()> {
                     .map(|r| r.status.to_string())
                     .unwrap_or_else(|| "unknown".to_string());
                 println!("Target: {}", report.requested_url);
+                println!(
+                    "Assessment ID: {}",
+                    persistence
+                        .as_ref()
+                        .map(|record| record.id.as_str())
+                        .unwrap_or("not saved")
+                );
                 println!("Final URL: {}", report.final_url);
                 println!("HTTP Status: {final_status}");
                 println!("Redirects followed: {}", report.redirects.len());
@@ -328,12 +428,13 @@ fn run_web(command: WebCommands, mode: CliMode) -> silber_common::Result<()> {
                     }
                 }
             }
+            persistence?;
             Ok(())
         }
     }
 }
 
-fn run_network(command: NetworkCommands, mode: CliMode) -> silber_common::Result<()> {
+async fn run_network(command: NetworkCommands, mode: CliMode) -> silber_common::Result<()> {
     match command {
         NetworkCommands::Check { host, ports, json } => {
             let port_list = match ports {
@@ -341,12 +442,40 @@ fn run_network(command: NetworkCommands, mode: CliMode) -> silber_common::Result
                 None => DEFAULT_PORTS.to_vec(),
             };
             let report = check_network(&host, &port_list)?;
+            let source =
+                serde_json::to_value(&report).map_err(|e| SilberError::Config(e.to_string()))?;
+            let persistence = persist_assessment(
+                "network_security",
+                &report.target_host,
+                network_assessment_report(&report)?,
+                source.clone(),
+            )
+            .await
+            .map_err(|error| {
+                SilberError::Storage(format!(
+                    "network assessment completed but could not be saved: {error}"
+                ))
+            });
             if json {
-                let serialized = serde_json::to_string_pretty(&report)
+                let mut output = source;
+                if let (Some(fields), Ok(record)) = (output.as_object_mut(), persistence.as_ref()) {
+                    fields.insert(
+                        "assessment_id".to_string(),
+                        serde_json::Value::String(record.id.clone()),
+                    );
+                }
+                let serialized = serde_json::to_string_pretty(&output)
                     .map_err(|e| SilberError::Config(e.to_string()))?;
                 println!("{serialized}");
             } else {
                 println!("Target Host: {}", report.target_host);
+                println!(
+                    "Assessment ID: {}",
+                    persistence
+                        .as_ref()
+                        .map(|record| record.id.as_str())
+                        .unwrap_or("not saved")
+                );
                 println!("Resolved IPs: {}", report.resolved_ips.join(", "));
                 for obs in &report.ports_checked {
                     println!(
@@ -388,9 +517,86 @@ fn run_network(command: NetworkCommands, mode: CliMode) -> silber_common::Result
                     }
                 }
             }
+            persistence?;
             Ok(())
         }
     }
+}
+
+async fn persist_assessment(
+    module_id: &str,
+    target: &str,
+    report: AssessmentReport,
+    source_result: serde_json::Value,
+) -> silber_common::Result<silber_storage::AssessmentRecord> {
+    let status = assessment_status(&report);
+    let storage = Storage::connect_configured().await?;
+    storage
+        .save_assessment(module_id, target, status, report, source_result)
+        .await
+}
+
+async fn run_history(
+    id: Option<String>,
+    module: Option<String>,
+    status: Option<String>,
+    limit: i64,
+    offset: i64,
+    format: CliReportFormat,
+) -> silber_common::Result<()> {
+    if let Some(id) = id {
+        if module.is_some() || status.is_some() {
+            return Err(SilberError::Validation(
+                "module/status filters cannot be combined with an assessment ID".to_string(),
+            ));
+        }
+        silber_storage::validate_assessment_id(&id)?;
+        let storage = Storage::connect_configured().await?;
+        let record = storage
+            .get_assessment(&id)
+            .await?
+            .ok_or_else(|| SilberError::Validation("assessment ID was not found".to_string()))?;
+        if format == CliReportFormat::Json {
+            let json = serde_json::to_string_pretty(&record)
+                .map_err(|e| SilberError::Config(e.to_string()))?;
+            println!("{json}");
+        } else if let Some(report) = record.report {
+            println!("{}", report.render(format.into())?);
+        } else {
+            println!("Assessment ID: {}", record.id);
+            println!("Module: {}", record.module_id);
+            println!("Status: {}", record.status);
+            println!("Target: {}", record.target);
+            println!("Created: {}", record.created_at.to_rfc3339());
+            println!("Full report is unavailable for this legacy metadata-only assessment.");
+        }
+        return Ok(());
+    }
+
+    let query = HistoryQuery {
+        module_id: module,
+        status,
+        limit,
+        offset,
+    };
+    query.validate()?;
+    let storage = Storage::connect_configured().await?;
+    let records = storage.query_assessments(&query).await?;
+    if records.is_empty() {
+        println!("No saved assessments found.");
+        return Ok(());
+    }
+    for record in records {
+        println!(
+            "{} | {} | {} | {} | {}",
+            record.id,
+            record.module_id,
+            record.status,
+            record.created_at.to_rfc3339(),
+            record.target
+        );
+    }
+    Ok(())
 }
 
 fn print_banner_and_info() {

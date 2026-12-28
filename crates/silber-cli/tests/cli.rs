@@ -22,6 +22,10 @@ impl TempDir {
         fs::write(&path, contents).unwrap();
         path
     }
+
+    fn database(&self) -> PathBuf {
+        self.0.join("silber-test.sqlite")
+    }
 }
 
 impl Drop for TempDir {
@@ -31,8 +35,14 @@ impl Drop for TempDir {
 }
 
 fn silber(args: &[&str]) -> Output {
+    let temp = TempDir::new();
+    silber_with_database(args, &temp.database())
+}
+
+fn silber_with_database(args: &[&str], database: &std::path::Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_silber"))
         .args(args)
+        .env("SILBER_DATABASE_PATH", database)
         .output()
         .expect("silber binary should run")
 }
@@ -257,20 +267,69 @@ fn network_check_rejects_invalid_host_and_checks_local_listener() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local mock");
     let port = listener.local_addr().expect("local addr").port();
     let port_str = port.to_string();
+    let temp = TempDir::new();
+    let database = temp.database();
 
-    let out = silber(&[
-        "network",
-        "check",
-        "127.0.0.1",
-        "--ports",
-        &port_str,
-        "--json",
-    ]);
+    let out = silber_with_database(
+        &[
+            "network",
+            "check",
+            "127.0.0.1",
+            "--ports",
+            &port_str,
+            "--json",
+        ],
+        &database,
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("\"target_host\": \"127.0.0.1\""));
     assert!(text.contains("\"reachable\": true"));
     assert!(text.contains("NET-DNS-RESOLVE"));
+    let check: serde_json::Value = serde_json::from_str(&text).expect("network output is JSON");
+    let id = check["assessment_id"]
+        .as_str()
+        .expect("saved assessment ID returned");
+    let details = silber_with_database(&["history", id, "--format", "json"], &database);
+    assert_eq!(
+        details.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&details)
+    );
+    let details: serde_json::Value =
+        serde_json::from_str(&stdout(&details)).expect("stored history is JSON");
+    assert_eq!(details["module_id"], "network_security");
+    assert_eq!(details["result"]["ports_checked"][0]["reachable"], true);
+}
+
+#[test]
+fn system_audit_result_is_persisted_with_reconstructed_report() {
+    let temp = TempDir::new();
+    let database = temp.database();
+    let audit = silber_with_database(&["system", "audit"], &database);
+    assert_eq!(audit.status.code(), Some(0), "stderr: {}", stderr(&audit));
+    let audit_output = stdout(&audit);
+    let id = audit_output
+        .lines()
+        .find_map(|line| line.strip_prefix("Assessment ID: "))
+        .expect("audit reports persisted ID")
+        .to_string();
+    let details = silber_with_database(&["history", &id, "--format", "json"], &database);
+    assert_eq!(
+        details.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&details)
+    );
+    let details: serde_json::Value =
+        serde_json::from_str(&stdout(&details)).expect("stored system audit is JSON");
+    assert_eq!(details["module_id"], "system_security");
+    assert!(!details["report"]["findings"]
+        .as_array()
+        .expect("system report findings array")
+        .is_empty());
+    assert!(details["result"]["findings"].is_array());
 }
 
 #[test]
@@ -293,11 +352,58 @@ fn web_scan_rejects_invalid_url_and_scans_local_http_server() {
 
     let url = format!("http://{addr}/");
     let port_str = addr.port().to_string();
-    let out = silber(&["web", "scan", &url, "--port", &port_str, "--json"]);
+    let temp = TempDir::new();
+    let database = temp.database();
+    let out = silber_with_database(
+        &["web", "scan", &url, "--port", &port_str, "--json"],
+        &database,
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     handle.join().expect("mock server thread");
     let text = stdout(&out);
     assert!(text.contains("\"final_url\""));
     assert!(text.contains("\"findings\""));
     assert!(text.contains("WEB-HDR-XCTO"));
+    let scan: serde_json::Value = serde_json::from_str(&text).expect("scan output is JSON");
+    let assessment_id = scan["assessment_id"]
+        .as_str()
+        .expect("saved assessment ID returned");
+
+    let detail = silber_with_database(&["history", assessment_id, "--format", "json"], &database);
+    assert_eq!(detail.status.code(), Some(0), "stderr: {}", stderr(&detail));
+    let detail: serde_json::Value =
+        serde_json::from_str(&stdout(&detail)).expect("history detail is JSON");
+    assert_eq!(detail["module_id"], "web_security");
+    assert_eq!(detail["report"]["assessment_id"], assessment_id);
+    assert!(detail["report"]["findings"]
+        .as_array()
+        .expect("report findings array")
+        .iter()
+        .any(|finding| finding["id"] == "WEB-HDR-CSP"));
+    assert_eq!(detail["result"]["requested_url"], format!("http://{addr}/"));
+
+    let filtered = silber_with_database(
+        &["history", "--module", "web_security", "--limit", "1"],
+        &database,
+    );
+    assert_eq!(
+        filtered.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&filtered)
+    );
+    assert!(stdout(&filtered).contains(assessment_id));
+}
+
+#[test]
+fn history_shows_empty_state_and_rejects_missing_assessment_id() {
+    let temp = TempDir::new();
+    let database = temp.database();
+    let empty = silber_with_database(&["history"], &database);
+    assert_eq!(empty.status.code(), Some(0), "stderr: {}", stderr(&empty));
+    assert!(stdout(&empty).contains("No saved assessments found."));
+
+    let missing = silber_with_database(&["history", "not-a-real-id"], &database);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("assessment ID was not found"));
 }
