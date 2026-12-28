@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "silber-api"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "serde",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "silber-cli"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "clap",
  "serde_json",
@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "silber-common"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "directories",
  "serde",
@@ -2168,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "silber-core"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "chrono",
  "hex",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "silber-report"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "silber-storage"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "silber-tui"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "chrono",
  "crossterm",

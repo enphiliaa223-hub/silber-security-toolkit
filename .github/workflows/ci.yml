@@ -1,12 +1,91 @@
 name: CI
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  quality:
+    name: Quality gates (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows x86_64
+            artifact: windows-x86_64
+            os: windows-latest
+          - platform: Linux x86_64
+            artifact: linux-x86_64
+            os: ubuntu-latest
+          - platform: Linux ARM64
+            artifact: linux-arm64
+            os: ubuntu-24.04-arm
+          - platform: macOS Apple Silicon
+            artifact: macos-arm64
+            os: macos-latest
+          - platform: macOS Intel
+            artifact: macos-x86_64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo fmt --check
-      - run: cargo check --workspace --offline
-      - run: cargo test --workspace --offline
-      - run: cargo clippy --workspace --all-targets --offline -- -D warnings
+        with:
+          components: clippy, rustfmt
+      - name: Record runner and Rust target
+        run: rustc -vV
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Check workspace
+        run: cargo check --workspace
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build release binary
+        run: cargo build --release -p silber-cli
+      - name: Package Windows release candidate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          $hostTriple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
+          $stageName = "silber-$version-$hostTriple"
+          $stage = Join-Path $env:RUNNER_TEMP $stageName
+          $output = Join-Path $PWD 'target\release-assets'
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'docs'), $output | Out-Null
+          Copy-Item target\release\silber.exe, LICENSE, README.md -Destination $stage
+          Copy-Item docs\USAGE.md, docs\PLATFORM_SUPPORT.md, docs\CHANGELOG.md -Destination (Join-Path $stage 'docs')
+          $archive = Join-Path $output "$stageName.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          Set-Content -Path "$archive.sha256" -Value "$hash  $([IO.Path]::GetFileName($archive))" -Encoding ascii
+      - name: Package Unix release candidate
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          host_triple=$(rustc -vV | sed -n 's/^host: //p')
+          stage_name="silber-${version}-${host_triple}"
+          stage="target/release-package/${stage_name}"
+          mkdir -p "${stage}/docs" target/release-assets
+          cp target/release/silber LICENSE README.md "${stage}/"
+          cp docs/USAGE.md docs/PLATFORM_SUPPORT.md docs/CHANGELOG.md "${stage}/docs/"
+          archive="target/release-assets/${stage_name}.tar.gz"
+          tar -czf "${archive}" -C target/release-package "${stage_name}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${archive}" > "${archive}.sha256"
+          else
+            shasum -a 256 "${archive}" > "${archive}.sha256"
+          fi
+      - name: Upload verified release-candidate build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: silber-${{ matrix.artifact }}-${{ github.sha }}
+          path: target/release-assets/*
+          if-no-files-found: error

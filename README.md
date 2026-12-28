@@ -1,4 +1,4 @@
-# SILBER Security Toolkit (`v0.1.0` Alpha)
+# SILBER Security Toolkit (`v1.0.0-rc.1`)
 
 ```text
  ███████╗██╗██╗     ██████╗ ███████╗██████╗
@@ -12,13 +12,13 @@
  OPEN SOURCE CYBERSECURITY ENVIRONMENT
 ```
 
-**SILBER** is an open-source, cross-platform, defensive cybersecurity toolkit and interactive terminal environment written in Rust.
+**SILBER** is a terminal-based cybersecurity and ethical hacking toolkit written in Rust. It combines read-only defensive assessments, local reporting, and an offline learning environment.
 
-> **Alpha Notice (`0.1.0-alpha`):** **System Security**, **Web Security**, **Network Security**, **Information Gathering**, and **Vulnerability Assessment** are implemented (`Ready`). **Security Learning Lab** remains `PendingImplementation`. Use only on systems and targets you own or are explicitly authorized to assess.
+> **Release candidate:** `1.0.0-rc.1` is not a formal v1.0 release. Platform readiness and verification status are tracked in [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md). Use assessment modules only on systems and targets you own or are explicitly authorized to assess.
 
 ---
 
-## Implemented Features (Alpha)
+## Implemented Features (Release Candidate)
 
 ### 1. System Security (`Ready`)
 - **Platform & Host Info** (`silber system info`): OS, architecture, platform detection (including Android Termux), and hostname.
@@ -47,52 +47,45 @@
 - **Bounded Web checks**: Assesses HTTP and HTTPS at the origin root, including certificate/hostname trust verification, response headers, cookie attributes, and in-scope redirects. Each probe has a five-second request timeout, a one-redirect cap, and a 64 KiB body read limit; redirects outside the target host/allowed ports are not followed.
 - **Explicit uncertainty**: Failed probes are recorded as failed/incomplete, not as clean assessments. Local System coverage is platform-dependent (Windows remains partial). No CVE matching, exploitation, crawling, or claim of comprehensive vulnerability discovery is performed.
 
-### 6. Interactive Terminal UI (`silber tui`)
-- Black, red, and white theme with responsive compact layout for narrow terminals (including Android Termux).
-- Keyboard navigation (`Up`/`Down`/`j`/`k`, `0-8` quick select, `Esc`/`q` exit).
-- **Beginner / Intermediate / Advanced** detail modes (`m` or `Tab` in TUI, `--mode` in CLI).
-- Live spinner animation during background System, Web, Network, Information Gathering, and Vulnerability Assessment operations.
-- Works completely standalone without the optional web dashboard.
+### 6. Security Learning Lab (`Ready`)
+- **Offline lessons** (`silber learn list|show|practice|progress`): Nine built-in lessons cover networking, DNS, HTTP/HTTPS, TLS trust, security headers, authentication/authorization, secure configuration, defensive incident analysis, and evidence quality.
+- **Three difficulty levels**: Beginner, Intermediate, and Advanced each include three lessons. Progression recommendations do not lock lessons.
+- **Interactive quizzes**: Multiple-choice answers are graded locally; explanations and correct choices appear only after submission. A score of at least 70% marks a lesson complete.
+- **Local progress**: Attempt count, best score, last attempt, and completion timestamps are stored under bounded, versioned SQLite application-setting keys. Learning data does not create security assessment records.
 
-### Roadmap Modules
-- Security Learning Lab (`PendingImplementation`) - static lesson content is not a complete learning platform.
+### 7. Interactive Terminal UI (`silber`)
+- Running `silber` or `silber tui` opens the branded interactive menu.
+- Black, red, and white theme with a compact layout for narrow terminals.
+- Respects `NO_COLOR` and `TERM=dumb` by using terminal-default colors; menu labels and numbers remain explicit.
+- Keyboard navigation (`Up`/`Down`/`j`/`k`, `0-8` quick select, `Enter`, `Esc`/`b` back, `q` exit, `Ctrl+C` exit).
+- **Beginner / Intermediate / Advanced** detail modes (`m` or `Tab` in TUI, `--mode` in CLI).
+- Learning Lab catalog, lesson details, interactive quizzes, feedback, and progress history.
+- Live spinner animation during background System, Web, Network, Information Gathering, Vulnerability Assessment, and Learning Lab storage operations.
+- The main menu includes Web Security, Network Security, System Security, Information Gathering, Vulnerability Assessment, Security Learning Lab, Reports & History, Settings, and Exit.
+
+```text
+[01] Web Security
+[02] Network Security
+[03] System Security
+[04] Information Gathering
+[05] Vulnerability Assessment
+[06] Security Learning Lab
+[07] Reports & History
+[08] Settings
+[00] Exit
+```
 
 ---
 
 ## Installation & Build Instructions
 
-### Prerequisites
-- [Rust toolchain](https://rustup.rs/) (stable, Rust 2021 edition)
+The supported installation paths, OS prerequisites, update/uninstall steps, and Termux caveats are documented in [docs/USAGE.md](docs/USAGE.md). Platform-specific verification is tracked in [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md).
 
-### Build from Source (All Platforms)
+### Build from Source
 ```bash
-cargo build --release --workspace
+cargo build --release -p silber-cli --locked
 ```
-The `silber` binary will be at `target/release/silber` (or `target\release\silber.exe` on Windows).
-
-### Platform-Specific Notes
-
-#### Windows x86_64
-- Install Visual Studio Build Tools (C++ workload) + Rust (`rustup`).
-- Run `cargo build --release -p silber-cli`.
-
-#### Android Termux
-```bash
-pkg update && pkg install rust clang pkg-config openssl
-cargo build --release -p silber-cli
-```
-
-#### Linux (Debian/Ubuntu)
-```bash
-sudo apt-get update && sudo apt-get install -y build-essential pkg-config
-cargo build --release -p silber-cli
-```
-
-#### macOS
-```bash
-xcode-select --install
-cargo build --release -p silber-cli
-```
+The binary is `target/release/silber` (`target\release\silber.exe` on Windows). This source build is the development path; do not infer platform support from a successful build on another OS.
 
 ---
 
@@ -103,6 +96,7 @@ cargo build --release -p silber-cli
 silber status
 
 # Launch interactive TUI
+silber
 silber tui
 
 # System Security
@@ -128,6 +122,12 @@ silber assess example.com
 silber assess https://example.com --profile web --json
 silber assess example.com --profile network
 silber assess --profile system
+
+# Offline Learning Lab
+silber learn list
+silber learn show dns-fundamentals
+silber learn practice networking-basics
+silber learn progress
 ```
 
 ### Assessment History
@@ -149,22 +149,25 @@ History pages are bounded to 100 records. The TUI's **Reports & History** menu l
 
 ## Platform Verification Status
 
-| Platform | Verification Type | Status |
-| --- | --- | --- |
-| Windows x86_64 | Runtime (workspace formatting, check, tests, Clippy) | **Verified** |
-| Linux | Runtime | Outstanding (CI configured) |
-| macOS | Runtime | Outstanding (CI configured) |
-| Android Termux | Compile-only (Phase 2A) / Phase 2B pending | Outstanding |
+See the verification matrix in [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md). The current developer environment is Windows 11 x86_64; GitHub Actions is configured to exercise Windows, Linux x86_64/ARM64, and macOS. Android/Termux remains a separately documented target and is not represented as runtime-verified.
 
 ---
 
-## Known Limitations (Alpha)
+## Known Limitations
 - System info/hash/inspect, Vulnerability Assessment, and Learning Lab do not create assessment-history entries.
 - Windows `system audit` has `Partial` coverage for POSIX-only permission checks.
 - Assessment history is local to the configured SQLite database; it is not synchronized or encrypted by SILBER.
 - Vulnerability Assessment reports only evidence from included checks; they do not include CVE intelligence or prove the absence of vulnerabilities.
+- No formal v1.0 release or downloadable release asset is published for this release candidate.
+- Network and system results depend on the local OS, resolver, permissions, and available terminal capabilities; consult the platform matrix before relying on a check.
 
 ---
 
 ## License
 Licensed under the MIT License (see `LICENSE`).
+
+## Project documentation
+- [Usage and installation](docs/USAGE.md)
+- [Platform support and verification matrix](docs/PLATFORM_SUPPORT.md)
+- [Security reporting](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)

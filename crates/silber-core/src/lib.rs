@@ -82,7 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_marks_implemented_modules_ready_and_keeps_others_pending() {
+    fn registry_marks_all_implemented_modules_ready() {
         let registry = ModuleRegistry::with_defaults();
         let list = registry.list();
         assert_eq!(list.len(), 6);
@@ -93,7 +93,7 @@ mod tests {
                 }
                 ModuleId::InformationGathering => ModuleStatus::Ready,
                 ModuleId::VulnerabilityAssessment => ModuleStatus::Ready,
-                ModuleId::LearningLab => ModuleStatus::PendingImplementation,
+                ModuleId::LearningLab => ModuleStatus::Ready,
             };
             assert_eq!(m.status, expected);
         }

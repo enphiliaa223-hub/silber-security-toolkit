@@ -5,6 +5,7 @@ use silber_common::{AppConfig, SilberError, SystemInfo, BANNER, VERSION};
 use silber_core::info_gathering::{
     gather_async, DnsLookupStatus, DnsRecordType, DEFAULT_RECORD_TYPES,
 };
+use silber_core::learning_lab::{self, QuizResult};
 use silber_core::network::{check_network, parse_ports, NetworkFindingOutcome, DEFAULT_PORTS};
 use silber_core::reporting::{
     assessment_status, information_gathering_report, network_assessment_report,
@@ -18,6 +19,8 @@ use silber_core::web::{scan_url_with, WebFindingOutcome, WebScanOptions};
 use silber_core::ModuleRegistry;
 use silber_report::{AssessmentReport, ReportFormat};
 use silber_storage::{HistoryQuery, Storage};
+use std::io::Read;
+use std::io::{self, BufRead, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -50,6 +53,16 @@ impl From<CliAssessmentProfile> for AssessmentProfile {
             CliAssessmentProfile::Web => Self::Web,
             CliAssessmentProfile::System => Self::System,
             CliAssessmentProfile::Network => Self::Network,
+        }
+    }
+}
+
+impl From<CliMode> for silber_tui::ExperienceMode {
+    fn from(value: CliMode) -> Self {
+        match value {
+            CliMode::Beginner => Self::Beginner,
+            CliMode::Intermediate => Self::Intermediate,
+            CliMode::Advanced => Self::Advanced,
         }
     }
 }
@@ -123,6 +136,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Browse offline defensive lessons, take quizzes, and view learning progress
+    Learn {
+        #[command(subcommand)]
+        command: LearnCommands,
+    },
     /// Launch the interactive terminal UI
     Tui,
     /// List saved assessment history or display one assessment by ID
@@ -152,6 +170,26 @@ enum Commands {
         bind: SocketAddr,
     },
 }
+
+#[derive(Debug, Subcommand)]
+enum LearnCommands {
+    /// List the built-in offline lessons
+    List,
+    /// Display a lesson and its quiz questions without revealing answers
+    Show {
+        /// Stable lesson ID (see `silber learn list`)
+        lesson_id: String,
+    },
+    /// Take a lesson quiz and save its progress
+    Practice {
+        /// Stable lesson ID (see `silber learn list`)
+        lesson_id: String,
+    },
+    /// Display saved lesson completion and score summaries
+    Progress,
+}
+
+const MAX_LEARNING_ANSWER_LINE_BYTES: usize = 64;
 
 #[derive(Debug, Subcommand)]
 enum SystemCommands {
@@ -222,13 +260,7 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> silber_common::Result<()> {
     match cli.command {
-        None => {
-            print_banner_and_info();
-            println!(
-                "\nRun `silber --help` for commands or `silber tui` for the interactive menu."
-            );
-            Ok(())
-        }
+        None => silber_tui::run_tui_with_mode(cli.mode.into()),
         Some(Commands::Status) => {
             print_banner_and_info();
             let registry = ModuleRegistry::with_defaults();
@@ -252,7 +284,8 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
             port,
             json,
         }) => run_assess(target.as_deref(), profile.into(), port, json, cli.mode).await,
-        Some(Commands::Tui) => silber_tui::run_tui(),
+        Some(Commands::Learn { command }) => run_learn(command).await,
+        Some(Commands::Tui) => silber_tui::run_tui_with_mode(cli.mode.into()),
         Some(Commands::History {
             id,
             module,
@@ -272,6 +305,209 @@ async fn run(cli: Cli) -> silber_common::Result<()> {
             silber_api::serve(bind).await
         }
     }
+}
+
+async fn run_learn(command: LearnCommands) -> silber_common::Result<()> {
+    let needs_storage = matches!(
+        &command,
+        LearnCommands::Practice { .. } | LearnCommands::Progress
+    );
+    let storage = if needs_storage {
+        Some(Storage::connect_configured().await?)
+    } else {
+        None
+    };
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    run_learn_with_io(command, storage.as_ref(), &mut input, &mut output).await
+}
+
+async fn run_learn_with_io<R: BufRead, W: Write>(
+    command: LearnCommands,
+    storage: Option<&Storage>,
+    input: &mut R,
+    output: &mut W,
+) -> silber_common::Result<()> {
+    learning_lab::validate_catalog()?;
+    match command {
+        LearnCommands::List => {
+            writeln!(output, "Offline Learning Lab lessons:")?;
+            for lesson in learning_lab::catalog() {
+                writeln!(
+                    output,
+                    "{} | {} | {}",
+                    lesson.id(),
+                    lesson.level().as_str(),
+                    lesson.title()
+                )?;
+            }
+        }
+        LearnCommands::Show { lesson_id } => {
+            let lesson = learning_lab::lesson_by_id_str(&lesson_id)?;
+            write_lesson(output, lesson, true)?;
+        }
+        LearnCommands::Practice { lesson_id } => {
+            let storage = storage.ok_or_else(|| {
+                SilberError::Config("Learning Lab progress storage is not available".to_string())
+            })?;
+            let lesson = learning_lab::lesson_by_id_str(&lesson_id)?;
+            write_lesson(output, lesson, false)?;
+            writeln!(output, "\nQuiz (choose the numbered option):")?;
+            let mut answers = Vec::with_capacity(lesson.questions().len());
+            for (index, question) in lesson.questions().iter().enumerate() {
+                answers.push(read_quiz_answer(
+                    input,
+                    output,
+                    index + 1,
+                    question.prompt(),
+                    question.choices(),
+                )?);
+            }
+            let result = learning_lab::grade_quiz(lesson.id(), &answers)?;
+            write_quiz_result(output, &result)?;
+            let progress = storage
+                .record_learning_attempt(lesson.id().as_str(), result.score_percent)
+                .await?;
+            writeln!(
+                output,
+                "Progress saved: {} | attempts: {} | best score: {}% | completed: {}",
+                lesson.id(),
+                progress.attempt_count,
+                progress.best_score,
+                progress.completed_at.is_some()
+            )?;
+        }
+        LearnCommands::Progress => {
+            let storage = storage.ok_or_else(|| {
+                SilberError::Config("Learning Lab progress storage is not available".to_string())
+            })?;
+            let progress = storage.list_learning_progress().await?;
+            if progress.is_empty() {
+                writeln!(
+                    output,
+                    "No learning progress saved yet. Use `silber learn practice <lesson-id>` to begin."
+                )?;
+            } else {
+                writeln!(output, "Learning progress:")?;
+                for record in progress {
+                    writeln!(
+                        output,
+                        "{} | {} | attempts: {} | best: {}% | last: {} | completed: {}",
+                        record.lesson_id,
+                        record.status.as_str(),
+                        record.attempt_count,
+                        record.best_score,
+                        record.last_attempt_at.to_rfc3339(),
+                        record
+                            .completed_at
+                            .map(|timestamp| timestamp.to_rfc3339())
+                            .unwrap_or_else(|| "not completed".to_string())
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_lesson<W: Write>(
+    output: &mut W,
+    lesson: &'static silber_core::learning_lab::Lesson,
+    include_quiz: bool,
+) -> silber_common::Result<()> {
+    writeln!(
+        output,
+        "{} — {} ({})\n{}\n",
+        lesson.id(),
+        lesson.title(),
+        lesson.level().as_str(),
+        lesson.summary()
+    )?;
+    writeln!(output, "Learning objectives:")?;
+    for objective in lesson.objectives() {
+        writeln!(output, "- {objective}")?;
+    }
+    writeln!(output, "\n{}", lesson.content())?;
+    if include_quiz {
+        writeln!(
+            output,
+            "\nQuiz questions (answers and explanations appear after submission):"
+        )?;
+        for (index, question) in lesson.questions().iter().enumerate() {
+            writeln!(output, "{}. {}", index + 1, question.prompt())?;
+            for (choice_index, choice) in question.choices().iter().enumerate() {
+                writeln!(output, "   {}. {}", choice_index + 1, choice)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_quiz_answer<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    question_number: usize,
+    prompt: &str,
+    choices: &[&str],
+) -> silber_common::Result<usize> {
+    writeln!(output, "\n{}. {}", question_number, prompt)?;
+    for (index, choice) in choices.iter().enumerate() {
+        writeln!(output, "   {}. {}", index + 1, choice)?;
+    }
+    loop {
+        write!(output, "Answer (1-{}): ", choices.len())?;
+        output.flush()?;
+        let mut bytes = Vec::new();
+        if (&mut *input)
+            .take((MAX_LEARNING_ANSWER_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut bytes)?
+            == 0
+        {
+            return Err(SilberError::Validation(
+                "input ended before the quiz was submitted".to_string(),
+            ));
+        }
+        if bytes.len() > MAX_LEARNING_ANSWER_LINE_BYTES {
+            return Err(SilberError::Validation(
+                "quiz answer input exceeds the maximum length".to_string(),
+            ));
+        }
+        let line = std::str::from_utf8(&bytes)
+            .map_err(|_| SilberError::Validation("quiz answer must be UTF-8".to_string()))?;
+        match line.trim().parse::<usize>() {
+            Ok(answer) if (1..=choices.len()).contains(&answer) => return Ok(answer - 1),
+            _ => writeln!(
+                output,
+                "Invalid choice; enter a number from 1 to {}.",
+                choices.len()
+            )?,
+        }
+    }
+}
+
+fn write_quiz_result<W: Write>(output: &mut W, result: &QuizResult) -> silber_common::Result<()> {
+    writeln!(
+        output,
+        "\nScore: {}% ({}/{})",
+        result.score_percent, result.correct_count, result.total_questions
+    )?;
+    for (index, feedback) in result.feedback.iter().enumerate() {
+        writeln!(
+            output,
+            "{}. {}",
+            index + 1,
+            if feedback.correct {
+                "Correct"
+            } else {
+                "Incorrect"
+            }
+        )?;
+        writeln!(output, "   Correct answer: {}", feedback.correct_choice)?;
+        writeln!(output, "   Explanation: {}", feedback.explanation)?;
+    }
+    Ok(())
 }
 
 async fn run_assess(
@@ -834,4 +1070,202 @@ fn print_banner_and_info() {
         info.arch
     );
     println!("Notice: Authorized defensive security assessment and educational use only.");
+}
+
+#[cfg(test)]
+mod learning_tests {
+    use super::*;
+    use silber_storage::LearningCompletionStatus;
+    use std::io::Cursor;
+
+    async fn test_storage() -> Storage {
+        Storage::connect(std::path::Path::new(":memory:"))
+            .await
+            .expect("in-memory database initializes")
+    }
+
+    #[test]
+    fn learn_subcommands_parse_as_documented() {
+        assert!(matches!(
+            Cli::try_parse_from(["silber", "learn", "list"])
+                .expect("list command parses")
+                .command,
+            Some(Commands::Learn {
+                command: LearnCommands::List
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["silber", "learn", "show", "dns-fundamentals"])
+                .expect("show command parses")
+                .command,
+            Some(Commands::Learn {
+                command: LearnCommands::Show { lesson_id }
+            }) if lesson_id == "dns-fundamentals"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["silber", "learn", "progress"])
+                .expect("progress command parses")
+                .command,
+            Some(Commands::Learn {
+                command: LearnCommands::Progress
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn learn_list_and_show_display_offline_content_without_answer_feedback() {
+        let mut output = Vec::new();
+        let mut input = Cursor::new(Vec::<u8>::new());
+        run_learn_with_io(LearnCommands::List, None, &mut input, &mut output)
+            .await
+            .expect("lesson list displays");
+        let listed = String::from_utf8(output).expect("UTF-8 output");
+        assert!(listed.contains("networking-basics | Beginner"));
+        assert!(listed.contains("risk-and-evidence | Advanced"));
+
+        let mut output = Vec::new();
+        run_learn_with_io(
+            LearnCommands::Show {
+                lesson_id: "dns-fundamentals".to_string(),
+            },
+            None,
+            &mut input,
+            &mut output,
+        )
+        .await
+        .expect("lesson details display");
+        let shown = String::from_utf8(output).expect("UTF-8 output");
+        assert!(shown.contains("DNS Fundamentals"));
+        assert!(shown.contains("Learning objectives"));
+        assert!(shown.contains("Quiz questions"));
+        assert!(!shown.contains("Correct answer:"));
+        assert!(!shown.contains("Explanation:"));
+    }
+
+    #[tokio::test]
+    async fn practice_retries_invalid_input_grades_and_persists_progress() {
+        let storage = test_storage().await;
+        let mut input = Cursor::new(b"bogus\n1\n2\n".to_vec());
+        let mut output = Vec::new();
+        run_learn_with_io(
+            LearnCommands::Practice {
+                lesson_id: "networking-basics".to_string(),
+            },
+            Some(&storage),
+            &mut input,
+            &mut output,
+        )
+        .await
+        .expect("practice completes");
+
+        let text = String::from_utf8(output).expect("UTF-8 output");
+        assert!(text.contains("Invalid choice"));
+        assert!(text.contains("Score: 100% (2/2)"));
+        assert!(text.contains("Correct answer:"));
+        assert!(text.contains("Explanation:"));
+        assert!(text.contains("Progress saved"));
+        let progress = storage
+            .get_learning_progress("networking-basics")
+            .await
+            .expect("progress query succeeds")
+            .expect("attempt persisted");
+        assert_eq!(progress.status, LearningCompletionStatus::Completed);
+        assert_eq!(progress.attempt_count, 1);
+        assert!(storage
+            .list_assessments(10)
+            .await
+            .expect("assessment history query succeeds")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn progress_shows_empty_and_saved_states() {
+        let storage = test_storage().await;
+        let mut input = Cursor::new(Vec::<u8>::new());
+        let mut output = Vec::new();
+        run_learn_with_io(
+            LearnCommands::Progress,
+            Some(&storage),
+            &mut input,
+            &mut output,
+        )
+        .await
+        .expect("empty progress displays");
+        assert!(String::from_utf8(output)
+            .expect("UTF-8 output")
+            .contains("No learning progress saved"));
+
+        storage
+            .record_learning_attempt("dns-fundamentals", 50)
+            .await
+            .expect("in-progress attempt saves");
+        let mut output = Vec::new();
+        run_learn_with_io(
+            LearnCommands::Progress,
+            Some(&storage),
+            &mut input,
+            &mut output,
+        )
+        .await
+        .expect("saved progress displays");
+        let text = String::from_utf8(output).expect("UTF-8 output");
+        assert!(text.contains("dns-fundamentals"));
+        assert!(text.contains("In Progress"));
+        assert!(text.contains("attempts: 1"));
+    }
+
+    #[tokio::test]
+    async fn unknown_lesson_and_ended_quiz_input_return_clear_errors() {
+        let storage = test_storage().await;
+        let mut input = Cursor::new(Vec::<u8>::new());
+        let mut output = Vec::new();
+        assert!(run_learn_with_io(
+            LearnCommands::Show {
+                lesson_id: "unknown".to_string(),
+            },
+            None,
+            &mut input,
+            &mut output,
+        )
+        .await
+        .is_err());
+        assert!(run_learn_with_io(
+            LearnCommands::Practice {
+                lesson_id: "networking-basics".to_string(),
+            },
+            Some(&storage),
+            &mut input,
+            &mut output,
+        )
+        .await
+        .is_err());
+        let mut oversized_input = Cursor::new(format!("{}\n", "9".repeat(100)).into_bytes());
+        assert!(run_learn_with_io(
+            LearnCommands::Practice {
+                lesson_id: "networking-basics".to_string(),
+            },
+            Some(&storage),
+            &mut oversized_input,
+            &mut output,
+        )
+        .await
+        .is_err());
+        assert!(storage
+            .get_learning_progress("networking-basics")
+            .await
+            .expect("progress query succeeds")
+            .is_none());
+    }
+
+    #[test]
+    fn no_arguments_select_the_interactive_tui_entry_point() {
+        let cli = Cli::try_parse_from(["silber"]).expect("no-argument invocation parses");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.mode, CliMode::Intermediate);
+
+        let configured = Cli::try_parse_from(["silber", "--mode", "advanced"])
+            .expect("global mode parses without a subcommand");
+        assert!(configured.command.is_none());
+        assert_eq!(configured.mode, CliMode::Advanced);
+    }
 }

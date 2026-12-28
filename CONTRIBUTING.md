@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to SILBER!
 
+For private vulnerability reports, follow [SECURITY.md](SECURITY.md). Do not disclose sensitive details in public issues.
+
 ## Safety & Defensive Scope
 SILBER is strictly a **defensive** cybersecurity and educational toolkit. Contributions must never include:
 - Automatic exploitation or destructive payloads

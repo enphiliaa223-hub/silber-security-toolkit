@@ -1,5 +1,21 @@
 # SILBER Security Toolkit — Changelog
 
+## 1.0.0-rc.1 — Finalization Candidate
+- Changed bare `silber` invocation to open the branded TUI; added a menu-driven Settings screen for experience mode and application information.
+- Added a clean Ctrl+C path that returns the terminal from raw/alternate-screen mode.
+- Added Windows, Linux x86_64, Linux ARM64, and macOS CI quality-gate matrix jobs.
+- Added installation, usage, platform-verification, and security-reporting documentation; kept Android/Termux and non-Windows runtime claims explicitly unverified.
+- This is a release candidate only. No formal v1.0 release or downloadable binary has been published.
+
+## Milestone F — Learning Lab
+- Replaced the static placeholder with nine offline lessons: three each at Beginner, Intermediate, and Advanced levels, covering networking, DNS, HTTP/HTTPS, TLS trust, security headers, authentication/authorization, secure configuration, incident analysis, and evidence quality.
+- Added stable lesson IDs, catalog/quiz validation, varied multiple-choice answer positions, full-submission grading, explanations, and advisory level progression. Correct choices remain internal until grading and are excluded from lesson views and progress records.
+- Added `silber learn list|show|practice|progress` with retry-on-invalid-answer input, bounded answer lines, testable I/O, and SQLite persistence for attempts, best scores, last-attempt time, and completion time.
+- Added TUI menu item 06 flows for catalog, lesson, quiz, feedback, and progress; SQLite load/save runs in background workers with visible empty/error states.
+- Reused namespaced, versioned `app_settings` keys with 4 KiB record bounds, validation, serialized write transactions, and no schema migration or security assessment-history entries.
+- Independent review findings were corrected: non-text setting decode errors, rollback after failed commits, UI/catalog validation, and quiz answer-position repetition.
+- Windows x86_64 workspace verification: 127 tests passed; `cargo fmt --check`, `cargo check --workspace`, `cargo test --workspace`, and strict workspace Clippy passed.
+
 ## Milestone E — Vulnerability Assessment
 - Replaced the empty VA placeholder with bounded Web, local System, and Network profiles composed from existing module results; no CVE matching or exploitation is performed.
 - Added stable finding IDs, classification, confidence, affected target/module, evidence, remediation, execution status, and retained source-module results.

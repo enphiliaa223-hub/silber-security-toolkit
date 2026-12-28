@@ -1,6 +1,6 @@
 //! Modular Ratatui + Crossterm terminal interface for SILBER.
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -11,10 +11,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Terminal;
-use silber_common::{ModuleId, Result, SystemInfo, BANNER, VERSION};
+use silber_common::{LessonId, ModuleId, Result, SystemInfo, BANNER, VERSION};
 use silber_core::info_gathering::{
     gather_async, DnsLookupStatus, DEFAULT_RECORD_TYPES, MAX_HOST_INPUT_BYTES,
 };
+use silber_core::learning_lab::{self, QuizResult};
 use silber_core::network::{check_network, NetworkFindingOutcome, DEFAULT_PORTS};
 use silber_core::reporting::{
     assessment_status, information_gathering_report, network_assessment_report,
@@ -25,7 +26,9 @@ use silber_core::vulnerability_assessment::{assess, AssessmentProfile, VaExecuti
 use silber_core::web::{scan_url, WebFindingOutcome};
 use silber_core::{ModuleRegistry, ModuleStatus};
 use silber_report::AssessmentReport;
-use silber_storage::{AssessmentRecord, HistoryQuery, Storage};
+use silber_storage::{
+    AssessmentRecord, HistoryQuery, LearningCompletionStatus, LearningProgress, Storage,
+};
 use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -67,22 +70,27 @@ fn render_information_gathering_prompt(
         ExperienceMode::Advanced => "Target (A, AAAA, MX, NS, TXT, CNAME; max 3s per DNS query):",
     };
     let text = vec![
-        Line::from(Span::styled(hint, Style::default().fg(Color::Gray))),
+        Line::from(Span::styled(
+            hint,
+            Style::default().fg(terminal_color(Color::Gray)),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled(
                 "TARGET > ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(input, Style::default().fg(Color::White)),
-            Span::styled("_", Style::default().fg(Color::Red)),
+            Span::styled(input, Style::default().fg(terminal_color(Color::White))),
+            Span::styled("_", Style::default().fg(terminal_color(Color::Red))),
         ]),
     ];
     let widget = Paragraph::new(text).wrap(Wrap { trim: false }).block(
         Block::default()
             .borders(Borders::ALL)
             .title("Information Gathering Target")
-            .border_style(Style::default().fg(Color::Red)),
+            .border_style(Style::default().fg(terminal_color(Color::Red))),
     );
     frame.render_widget(widget, area);
 }
@@ -141,6 +149,44 @@ enum Screen {
         lines: Vec<String>,
         scroll: u16,
     },
+    LearningLoading {
+        rx: mpsc::Receiver<std::result::Result<Vec<LearningProgress>, String>>,
+    },
+    LearningHome {
+        progress: Vec<LearningProgress>,
+        selected: usize,
+    },
+    LearningDetails {
+        progress: Vec<LearningProgress>,
+        selected: usize,
+        scroll: u16,
+    },
+    LearningQuiz {
+        progress: Vec<LearningProgress>,
+        lesson_id: LessonId,
+        answers: Vec<usize>,
+        selected_choice: usize,
+    },
+    LearningSaving {
+        progress: Vec<LearningProgress>,
+        selected: usize,
+        lines: Vec<String>,
+        tick: usize,
+        rx: mpsc::Receiver<std::result::Result<LearningProgress, String>>,
+    },
+    LearningProgress {
+        progress: Vec<LearningProgress>,
+        scroll: u16,
+    },
+    LearningFeedback {
+        progress: Vec<LearningProgress>,
+        selected: usize,
+        lines: Vec<String>,
+        scroll: u16,
+    },
+    Settings {
+        selected: usize,
+    },
     Results {
         title: String,
         lines: Vec<String>,
@@ -160,10 +206,15 @@ impl Drop for TerminalGuard {
 
 /// Launches the interactive TUI menu.
 pub fn run_tui() -> Result<()> {
+    run_tui_with_mode(ExperienceMode::Intermediate)
+}
+
+/// Launches the interactive TUI menu with the CLI-selected detail mode.
+pub fn run_tui_with_mode(initial_mode: ExperienceMode) -> Result<()> {
     enable_raw_mode()?;
+    let _guard = TerminalGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
-    let _guard = TerminalGuard;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -171,7 +222,7 @@ pub fn run_tui() -> Result<()> {
     let mut state = ListState::default();
     state.select(Some(0));
     let sys = SystemInfo::current();
-    let mut mode = ExperienceMode::Intermediate;
+    let mut mode = initial_mode;
     let mut status_msg =
         String::from("Up/Down/j/k: navigate | 0-8: quick select | m/Tab: mode | q: exit");
     let mut screen = Screen::Menu;
@@ -205,10 +256,16 @@ pub fn run_tui() -> Result<()> {
             }
         }
         poll_history_loading(&mut screen, &mut status_msg);
+        poll_learning_loading(&mut screen, &mut status_msg);
+        poll_learning_saving(&mut screen, &mut status_msg);
 
         terminal.draw(|frame| {
             let area = frame.area();
-            let root = Block::default().style(Style::default().bg(Color::Black).fg(Color::White));
+            let root = Block::default().style(
+                Style::default()
+                    .bg(terminal_color(Color::Black))
+                    .fg(terminal_color(Color::White)),
+            );
             frame.render_widget(root, area);
 
             let compact = area.width < 58 || area.height < 22;
@@ -257,6 +314,39 @@ pub fn run_tui() -> Result<()> {
                     lines,
                     *scroll,
                 ),
+                Screen::LearningLoading { .. } => {
+                    render_running(frame, chunks[2], "Loading Learning Lab", 0)
+                }
+                Screen::LearningHome { progress, selected } => {
+                    render_learning_home(frame, chunks[2], progress, *selected)
+                }
+                Screen::LearningDetails {
+                    selected, scroll, ..
+                } => render_learning_details(frame, chunks[2], *selected, *scroll),
+                Screen::LearningQuiz {
+                    lesson_id,
+                    answers,
+                    selected_choice,
+                    ..
+                } => render_learning_quiz(
+                    frame,
+                    chunks[2],
+                    *lesson_id,
+                    answers.len(),
+                    *selected_choice,
+                ),
+                Screen::LearningSaving { tick, .. } => {
+                    render_running(frame, chunks[2], "Saving Learning Progress", *tick)
+                }
+                Screen::LearningProgress { progress, scroll } => {
+                    render_learning_progress(frame, chunks[2], progress, *scroll)
+                }
+                Screen::LearningFeedback { lines, scroll, .. } => {
+                    render_results(frame, chunks[2], "Learning Quiz Feedback", lines, *scroll)
+                }
+                Screen::Settings { selected } => {
+                    render_settings(frame, chunks[2], *selected, mode, &sys)
+                }
                 Screen::Results {
                     title,
                     lines,
@@ -265,19 +355,26 @@ pub fn run_tui() -> Result<()> {
             }
 
             let footer = Paragraph::new(status_msg.as_str())
-                .style(Style::default().fg(Color::White).bg(Color::Black))
+                .style(
+                    Style::default()
+                        .fg(terminal_color(Color::White))
+                        .bg(terminal_color(Color::Black)),
+                )
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
                         .title("Status")
-                        .border_style(Style::default().fg(Color::DarkGray)),
+                        .border_style(Style::default().fg(terminal_color(Color::DarkGray))),
                 );
             frame.render_widget(footer, chunks[3]);
         })?;
 
         let poll_timeout = if matches!(
             screen,
-            Screen::Running { .. } | Screen::HistoryLoading { .. }
+            Screen::Running { .. }
+                | Screen::HistoryLoading { .. }
+                | Screen::LearningLoading { .. }
+                | Screen::LearningSaving { .. }
         ) {
             Duration::from_millis(80)
         } else {
@@ -290,12 +387,14 @@ pub fn run_tui() -> Result<()> {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            if is_control_c(key.code, key.modifiers) {
+                break;
+            }
             match &mut screen {
                 Screen::Menu => match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => break,
                     KeyCode::Char('m') | KeyCode::Tab => {
-                        mode = mode.next();
-                        status_msg = format!("Switched to {} mode.", mode.as_str());
+                        cycle_experience_mode(&mut mode, &mut status_msg);
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
                         let next = match state.selected() {
@@ -332,6 +431,43 @@ pub fn run_tui() -> Result<()> {
                             }
                         }
                     }
+                    _ => {}
+                },
+                Screen::Settings { selected } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') | KeyCode::Char('q') => {
+                        screen = Screen::Menu;
+                        status_msg = "Returned to the main menu.".to_string();
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1) % 3,
+                    KeyCode::Up | KeyCode::Char('k') => *selected = (*selected + 2) % 3,
+                    KeyCode::Char('m') | KeyCode::Tab if *selected == 0 => {
+                        cycle_experience_mode(&mut mode, &mut status_msg);
+                    }
+                    KeyCode::Enter => match *selected {
+                        0 => cycle_experience_mode(&mut mode, &mut status_msg),
+                        1 => {
+                            screen = Screen::Results {
+                                title: "About SILBER".to_string(),
+                                lines: vec![
+                                    format!("SILBER Security Toolkit v{}", sys.version),
+                                    format!(
+                                        "Operating system: {} ({})",
+                                        sys.platform.as_str(),
+                                        sys.os
+                                    ),
+                                    format!("Architecture: {}", sys.arch),
+                                    "Assessments are read-only and must be explicitly authorized."
+                                        .to_string(),
+                                ],
+                                scroll: 0,
+                            };
+                            status_msg = "Application information.".to_string();
+                        }
+                        _ => {
+                            screen = Screen::Menu;
+                            status_msg = "Returned to the main menu.".to_string();
+                        }
+                    },
                     _ => {}
                 },
                 Screen::InformationGatheringPrompt { input } => match key.code {
@@ -450,7 +586,161 @@ pub fn run_tui() -> Result<()> {
                     }
                     _ => {}
                 },
-                Screen::Running { .. } | Screen::HistoryLoading { .. } => {
+                Screen::LearningHome { progress, selected } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') | KeyCode::Char('q') => {
+                        status_msg = "Returned to main menu.".to_string();
+                        screen = Screen::Menu;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected =
+                            move_history_selection(*selected, learning_lab::catalog().len(), 1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *selected =
+                            move_history_selection(*selected, learning_lab::catalog().len(), -1);
+                    }
+                    KeyCode::Enter => {
+                        screen = open_learning_lesson(progress.clone(), *selected);
+                        status_msg =
+                            "Lesson details: Enter starts the quiz; b returns.".to_string();
+                    }
+                    KeyCode::Char('p') => {
+                        screen = Screen::LearningProgress {
+                            progress: progress.clone(),
+                            scroll: 0,
+                        };
+                        status_msg = "Learning progress.".to_string();
+                    }
+                    _ => {}
+                },
+                Screen::LearningDetails {
+                    progress,
+                    selected,
+                    scroll,
+                } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') => {
+                        screen = Screen::LearningHome {
+                            progress: progress.clone(),
+                            selected: *selected,
+                        };
+                    }
+                    KeyCode::Char('q') => screen = Screen::Menu,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *scroll = scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *scroll = scroll.saturating_sub(1);
+                    }
+                    KeyCode::Enter => {
+                        screen = start_learning_quiz(progress.clone(), *selected);
+                        status_msg =
+                            "Choose an answer with Up/Down and press Enter to submit.".to_string();
+                    }
+                    _ => {}
+                },
+                Screen::LearningQuiz {
+                    progress,
+                    lesson_id,
+                    answers,
+                    selected_choice,
+                } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') => {
+                        let selected = lesson_index(*lesson_id);
+                        screen = Screen::LearningDetails {
+                            progress: progress.clone(),
+                            selected,
+                            scroll: 0,
+                        };
+                    }
+                    KeyCode::Char('q') => screen = Screen::Menu,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        let question =
+                            &learning_lab::lesson_by_id(*lesson_id).questions()[answers.len()];
+                        *selected_choice =
+                            move_history_selection(*selected_choice, question.choices().len(), 1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        let question =
+                            &learning_lab::lesson_by_id(*lesson_id).questions()[answers.len()];
+                        *selected_choice =
+                            move_history_selection(*selected_choice, question.choices().len(), -1);
+                    }
+                    KeyCode::Enter => {
+                        let mut submitted = answers.clone();
+                        match add_learning_answer(*lesson_id, &mut submitted, *selected_choice) {
+                            Ok(true) => match learning_lab::grade_quiz(*lesson_id, &submitted) {
+                                Ok(result) => {
+                                    let lines = learning_quiz_lines(&result);
+                                    screen = start_learning_save(
+                                        progress.clone(),
+                                        *lesson_id,
+                                        lesson_index(*lesson_id),
+                                        result.score_percent,
+                                        lines,
+                                    );
+                                    status_msg =
+                                        "Saving quiz result and learning progress...".to_string();
+                                }
+                                Err(error) => {
+                                    status_msg = format!("Quiz could not be graded: {error}");
+                                    screen = open_learning_lesson(
+                                        progress.clone(),
+                                        lesson_index(*lesson_id),
+                                    );
+                                }
+                            },
+                            Ok(false) => {
+                                *answers = submitted;
+                                *selected_choice = 0;
+                            }
+                            Err(error) => {
+                                status_msg = format!("Quiz answer is invalid: {error}");
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                Screen::LearningProgress { progress, scroll } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') => {
+                        screen = Screen::LearningHome {
+                            progress: progress.clone(),
+                            selected: 0,
+                        };
+                    }
+                    KeyCode::Char('q') => screen = Screen::Menu,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *scroll = scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *scroll = scroll.saturating_sub(1);
+                    }
+                    _ => {}
+                },
+                Screen::LearningFeedback {
+                    progress,
+                    selected,
+                    scroll,
+                    ..
+                } => match key.code {
+                    KeyCode::Esc | KeyCode::Char('b') => {
+                        screen = Screen::LearningHome {
+                            progress: progress.clone(),
+                            selected: *selected,
+                        };
+                    }
+                    KeyCode::Char('q') => screen = Screen::Menu,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *scroll = scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *scroll = scroll.saturating_sub(1);
+                    }
+                    _ => {}
+                },
+                Screen::Running { .. }
+                | Screen::HistoryLoading { .. }
+                | Screen::LearningLoading { .. }
+                | Screen::LearningSaving { .. } => {
                     if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
                         status_msg = "Returned to menu; background task may finish in background."
                             .to_string();
@@ -533,6 +823,16 @@ fn handle_menu_selection(
     screen: &mut Screen,
     status_msg: &mut String,
 ) -> bool {
+    handle_menu_selection_with_learning_loader(code, mode, screen, status_msg, start_learning_load)
+}
+
+fn handle_menu_selection_with_learning_loader(
+    code: &str,
+    mode: ExperienceMode,
+    screen: &mut Screen,
+    status_msg: &mut String,
+    learning_loader: impl FnOnce() -> Screen,
+) -> bool {
     match code {
         "00" => return true,
         "01" => {
@@ -564,22 +864,28 @@ fn handle_menu_selection(
             *screen = Screen::VaProfileSelect { selected: 0 };
             *status_msg = "Choose Web, local System, or bounded Network assessment.".to_string();
         }
+        "06" => match learning_lab::validate_catalog() {
+            Ok(()) => {
+                *screen = learning_loader();
+                *status_msg =
+                    "Loading offline Learning Lab lessons and saved progress.".to_string();
+            }
+            Err(error) => {
+                *screen = Screen::Results {
+                    title: "Learning Lab Catalog Error".to_string(),
+                    lines: vec![format!("Lesson catalog is invalid: {error}")],
+                    scroll: 0,
+                };
+                *status_msg = "Learning Lab could not validate its lesson catalog.".to_string();
+            }
+        },
         "07" => {
             *screen = start_history_load();
             *status_msg = "Loading saved assessment history...".to_string();
         }
         "08" => {
-            *screen = Screen::Results {
-                title: "Settings".to_string(),
-                lines: vec![
-                    format!("Current Mode: {}", mode.as_str()),
-                    "Press `m` or `Tab` on the main menu to cycle Beginner / Intermediate / Advanced."
-                        .to_string(),
-                    "API Server: disabled by default (127.0.0.1:8787 when started via `silber serve`)."
-                        .to_string(),
-                ],
-                scroll: 0,
-            };
+            *screen = Screen::Settings { selected: 0 };
+            *status_msg = "Settings: Enter changes the selected preference; b returns.".to_string();
         }
         _ => {
             let label = MENU_ITEMS
@@ -598,6 +904,29 @@ fn va_profile_at(index: usize) -> AssessmentProfile {
         0 => AssessmentProfile::Web,
         1 => AssessmentProfile::System,
         _ => AssessmentProfile::Network,
+    }
+}
+
+fn cycle_experience_mode(mode: &mut ExperienceMode, status_msg: &mut String) {
+    *mode = mode.next();
+    *status_msg = format!("Switched to {} mode.", mode.as_str());
+}
+
+fn is_control_c(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn terminal_color(color: Color) -> Color {
+    let disabled = std::env::var_os("NO_COLOR").is_some()
+        || std::env::var("TERM").is_ok_and(|term| term.eq_ignore_ascii_case("dumb"));
+    color_for_terminal(color, disabled)
+}
+
+fn color_for_terminal(color: Color, disabled: bool) -> Color {
+    if disabled {
+        Color::Reset
+    } else {
+        color
     }
 }
 
@@ -1099,6 +1428,221 @@ fn start_history_load() -> Screen {
     Screen::HistoryLoading { rx }
 }
 
+fn start_learning_load() -> Screen {
+    let path = silber_storage::configured_database_path().map_err(|error| error.to_string());
+    start_learning_load_with_path(path)
+}
+
+fn start_learning_load_with_path(path: std::result::Result<std::path::PathBuf, String>) -> Screen {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = path.and_then(|path| load_learning_progress_from(&path));
+        let _ = tx.send(result);
+    });
+    Screen::LearningLoading { rx }
+}
+
+fn start_learning_save(
+    progress: Vec<LearningProgress>,
+    lesson_id: LessonId,
+    selected: usize,
+    score_percent: u8,
+    lines: Vec<String>,
+) -> Screen {
+    let path = silber_storage::configured_database_path().map_err(|error| error.to_string());
+    start_learning_save_with_path(path, progress, lesson_id, selected, score_percent, lines)
+}
+
+fn start_learning_save_with_path(
+    path: std::result::Result<std::path::PathBuf, String>,
+    progress: Vec<LearningProgress>,
+    lesson_id: LessonId,
+    selected: usize,
+    score_percent: u8,
+    lines: Vec<String>,
+) -> Screen {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result =
+            path.and_then(|path| record_learning_attempt_at(&path, lesson_id, score_percent));
+        let _ = tx.send(result);
+    });
+    Screen::LearningSaving {
+        progress,
+        selected,
+        lines,
+        tick: 0,
+        rx,
+    }
+}
+
+fn load_learning_progress_from(
+    path: &std::path::Path,
+) -> std::result::Result<Vec<LearningProgress>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let storage = Storage::connect(path)
+            .await
+            .map_err(|error| error.to_string())?;
+        storage
+            .list_learning_progress()
+            .await
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn record_learning_attempt_at(
+    path: &std::path::Path,
+    lesson_id: LessonId,
+    score_percent: u8,
+) -> std::result::Result<LearningProgress, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        let storage = Storage::connect(path)
+            .await
+            .map_err(|error| error.to_string())?;
+        storage
+            .record_learning_attempt(lesson_id.as_str(), score_percent)
+            .await
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn poll_learning_loading(screen: &mut Screen, status_msg: &mut String) {
+    if let Screen::LearningLoading { rx } = screen {
+        match rx.try_recv() {
+            Ok(Ok(progress)) => {
+                *status_msg = if progress.is_empty() {
+                    "No learning progress yet. Select a lesson to begin.".to_string()
+                } else {
+                    format!(
+                        "Loaded progress for {} lesson(s). Enter opens a lesson; p shows progress.",
+                        progress.len()
+                    )
+                };
+                *screen = Screen::LearningHome {
+                    progress,
+                    selected: 0,
+                };
+            }
+            Ok(Err(error)) => {
+                *status_msg = format!("Learning Lab load failed: {error}");
+                *screen = Screen::Results {
+                    title: "Learning Lab Error".to_string(),
+                    lines: vec![format!("Could not load learning progress: {error}")],
+                    scroll: 0,
+                };
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *status_msg = "Learning Lab loader terminated unexpectedly.".to_string();
+                *screen = Screen::Results {
+                    title: "Learning Lab Error".to_string(),
+                    lines: vec!["Learning Lab loader terminated unexpectedly.".to_string()],
+                    scroll: 0,
+                };
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+fn poll_learning_saving(screen: &mut Screen, status_msg: &mut String) {
+    if let Screen::LearningSaving {
+        progress,
+        selected,
+        lines,
+        tick,
+        rx,
+    } = screen
+    {
+        match rx.try_recv() {
+            Ok(Ok(saved)) => {
+                let mut progress = progress.clone();
+                if let Some(existing) = progress
+                    .iter_mut()
+                    .find(|record| record.lesson_id == saved.lesson_id)
+                {
+                    *existing = saved.clone();
+                } else {
+                    progress.push(saved.clone());
+                }
+                let mut lines = lines.clone();
+                lines.push(String::new());
+                lines.push(format!(
+                    "Progress saved: {} | {} | attempts: {} | best score: {}%",
+                    saved.lesson_id,
+                    saved.status.as_str(),
+                    saved.attempt_count,
+                    saved.best_score
+                ));
+                lines.push(format!("Completed: {}", saved.completed_at.is_some()));
+                *status_msg =
+                    "Quiz complete; progress saved. Esc/b returns to lessons.".to_string();
+                *screen = Screen::LearningFeedback {
+                    progress,
+                    selected: *selected,
+                    lines,
+                    scroll: 0,
+                };
+            }
+            Ok(Err(error)) => {
+                let mut lines = lines.clone();
+                lines.push(String::new());
+                lines.push(format!("PROGRESS SAVE FAILED: {error}"));
+                *status_msg = format!("Quiz graded but progress was not saved: {error}");
+                *screen = Screen::LearningFeedback {
+                    progress: progress.clone(),
+                    selected: *selected,
+                    lines,
+                    scroll: 0,
+                };
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let mut lines = lines.clone();
+                lines.push(String::new());
+                lines.push("PROGRESS SAVE FAILED: worker terminated unexpectedly.".to_string());
+                *status_msg = "Learning progress worker terminated unexpectedly.".to_string();
+                *screen = Screen::LearningFeedback {
+                    progress: progress.clone(),
+                    selected: *selected,
+                    lines,
+                    scroll: 0,
+                };
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                *tick = (*tick + 1) % SPINNER_FRAMES.len();
+            }
+        }
+    }
+}
+
+fn learning_quiz_lines(result: &QuizResult) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Score: {}% ({}/{})",
+        result.score_percent, result.correct_count, result.total_questions
+    )];
+    for (index, feedback) in result.feedback.iter().enumerate() {
+        lines.push(format!(
+            "{}. {}",
+            index + 1,
+            if feedback.correct {
+                "Correct"
+            } else {
+                "Incorrect"
+            }
+        ));
+        lines.push(format!("   Correct answer: {}", feedback.correct_choice));
+        lines.push(format!("   Explanation: {}", feedback.explanation));
+    }
+    lines
+}
+
 fn history_detail_lines(record: &AssessmentRecord) -> Vec<String> {
     let mut lines = vec![
         format!("Assessment ID: {}", record.id),
@@ -1136,6 +1680,79 @@ fn move_history_selection(selected: usize, len: usize, delta: isize) -> usize {
     }
 }
 
+fn lesson_index(lesson_id: LessonId) -> usize {
+    learning_lab::catalog()
+        .iter()
+        .position(|lesson| lesson.id() == lesson_id)
+        .expect("every stable lesson ID exists in the built-in catalog")
+}
+
+fn open_learning_lesson(progress: Vec<LearningProgress>, selected: usize) -> Screen {
+    Screen::LearningDetails {
+        progress,
+        selected: selected.min(learning_lab::catalog().len() - 1),
+        scroll: 0,
+    }
+}
+
+fn start_learning_quiz(progress: Vec<LearningProgress>, selected: usize) -> Screen {
+    let lesson = &learning_lab::catalog()[selected.min(learning_lab::catalog().len() - 1)];
+    Screen::LearningQuiz {
+        progress,
+        lesson_id: lesson.id(),
+        answers: Vec::new(),
+        selected_choice: 0,
+    }
+}
+
+fn add_learning_answer(
+    lesson_id: LessonId,
+    answers: &mut Vec<usize>,
+    selected_choice: usize,
+) -> silber_common::Result<bool> {
+    let questions = learning_lab::lesson_by_id(lesson_id).questions();
+    let question = questions.get(answers.len()).ok_or_else(|| {
+        silber_common::SilberError::Validation("quiz already has all answers".to_string())
+    })?;
+    if selected_choice >= question.choices().len() {
+        return Err(silber_common::SilberError::Validation(
+            "quiz answer is outside the available choices".to_string(),
+        ));
+    }
+    answers.push(selected_choice);
+    Ok(answers.len() == questions.len())
+}
+
+fn learning_progress_lines(progress: &[LearningProgress]) -> Vec<String> {
+    if progress.is_empty() {
+        return vec![
+            "No learning progress saved yet.".to_string(),
+            "Select a lesson from the catalog and complete its quiz to begin.".to_string(),
+            "b returns to the lesson catalog.".to_string(),
+        ];
+    }
+
+    let mut lines = vec![format!("Saved progress for {} lesson(s):", progress.len())];
+    for record in progress {
+        lines.push(format!(
+            "{} | {} | attempts: {} | best: {}% | last: {}",
+            record.lesson_id,
+            record.status.as_str(),
+            record.attempt_count,
+            record.best_score,
+            record.last_attempt_at.format("%Y-%m-%d %H:%M UTC")
+        ));
+        if let Some(completed_at) = record.completed_at {
+            lines.push(format!(
+                "  completed: {}",
+                completed_at.format("%Y-%m-%d %H:%M UTC")
+            ));
+        }
+    }
+    lines.push("b returns to the lesson catalog.".to_string());
+    lines
+}
+
 fn render_history_list(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
@@ -1150,7 +1767,7 @@ fn render_history_list(
             Block::default()
                 .borders(Borders::ALL)
                 .title("Assessment History")
-                .border_style(Style::default().fg(Color::Red)),
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
         )
         .wrap(Wrap { trim: false });
         frame.render_widget(empty, area);
@@ -1169,15 +1786,216 @@ fn render_history_list(
             Block::default()
                 .borders(Borders::ALL)
                 .title("Assessment History (Enter: details, Esc: menu)")
-                .border_style(Style::default().fg(Color::Red)),
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
         )
         .highlight_style(
             Style::default()
-                .bg(Color::Red)
-                .fg(Color::White)
+                .bg(terminal_color(Color::Red))
+                .fg(terminal_color(Color::White))
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_learning_home(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    progress: &[LearningProgress],
+    selected: usize,
+) {
+    let completed = progress
+        .iter()
+        .filter(|record| record.status == LearningCompletionStatus::Completed)
+        .count();
+    let items = learning_lab::catalog().iter().map(|lesson| {
+        let status = progress
+            .iter()
+            .find(|record| record.lesson_id == lesson.id())
+            .map(|record| match record.status {
+                LearningCompletionStatus::Completed => {
+                    format!("Completed | best {}%", record.best_score)
+                }
+                LearningCompletionStatus::InProgress => {
+                    format!("In progress | best {}%", record.best_score)
+                }
+            })
+            .unwrap_or_else(|| "Not started".to_string());
+        ListItem::new(format!(
+            "{} | {} | {} — {status}",
+            lesson.level().as_str(),
+            lesson.id(),
+            lesson.title()
+        ))
+    });
+    let mut state = ListState::default();
+    state.select(Some(
+        selected.min(learning_lab::catalog().len().saturating_sub(1)),
+    ));
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(
+                    "Learning Lab — {completed}/{} completed (Enter: lesson, p: progress, Esc: menu)",
+                    learning_lab::catalog().len()
+                ))
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
+        )
+        .highlight_style(
+            Style::default()
+                .bg(terminal_color(Color::Red))
+                .fg(terminal_color(Color::White))
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_learning_details(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    selected: usize,
+    scroll: u16,
+) {
+    let lesson = &learning_lab::catalog()[selected.min(learning_lab::catalog().len() - 1)];
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                lesson.title(),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!(" — {} ({})", lesson.id(), lesson.level().as_str())),
+        ]),
+        Line::from(""),
+        Line::from(lesson.summary()),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Learning objectives",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+    ];
+    lines.extend(
+        lesson
+            .objectives()
+            .iter()
+            .map(|objective| Line::from(format!("• {objective}"))),
+    );
+    lines.push(Line::from(""));
+    lines.extend(lesson.content().lines().map(Line::from));
+    lines.push(Line::from(""));
+    lines.push(Line::from(format!(
+        "{} quiz questions. Enter starts the quiz; b returns to the catalog.",
+        lesson.questions().len()
+    )));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Learning Lesson")
+                    .border_style(Style::default().fg(terminal_color(Color::Red))),
+            ),
+        area,
+    );
+}
+
+fn render_learning_quiz(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    lesson_id: LessonId,
+    question_index: usize,
+    selected_choice: usize,
+) {
+    let lesson = learning_lab::lesson_by_id(lesson_id);
+    let Some((prompt, choices)) = learning_quiz_view_data(lesson_id, question_index) else {
+        frame.render_widget(
+            Paragraph::new("No quiz question is available.").block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Learning Quiz"),
+            ),
+            area,
+        );
+        return;
+    };
+    let mut lines = vec![
+        Line::from(format!(
+            "{} — question {} of {}",
+            lesson.title(),
+            question_index + 1,
+            lesson.questions().len()
+        )),
+        Line::from(""),
+        Line::from(prompt),
+        Line::from(""),
+    ];
+    lines.extend(choices.iter().enumerate().map(|(index, choice)| {
+        let style = if index == selected_choice {
+            Style::default()
+                .fg(terminal_color(Color::White))
+                .bg(terminal_color(Color::Red))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(terminal_color(Color::White))
+        };
+        Line::from(Span::styled(format!("  {}. {choice}", index + 1), style))
+    }));
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        "Up/Down selects; Enter submits this answer. Answers are not saved.",
+    ));
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Learning Quiz")
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
+        ),
+        area,
+    );
+}
+
+fn learning_quiz_view_data(
+    lesson_id: LessonId,
+    question_index: usize,
+) -> Option<(String, Vec<String>)> {
+    let lesson = learning_lab::lesson_by_id(lesson_id);
+    let question = lesson.questions().get(question_index)?;
+    Some((
+        question.prompt().to_string(),
+        question
+            .choices()
+            .iter()
+            .map(|choice| (*choice).to_string())
+            .collect(),
+    ))
+}
+
+fn render_learning_progress(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    progress: &[LearningProgress],
+    scroll: u16,
+) {
+    let lines: Vec<Line> = learning_progress_lines(progress)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Learning Progress")
+                    .border_style(Style::default().fg(terminal_color(Color::Red))),
+            ),
+        area,
+    );
 }
 
 fn render_network_prompt(
@@ -1194,22 +2012,27 @@ fn render_network_prompt(
         ExperienceMode::Advanced => "Target host/IP (bounded DNS + TCP connect on 22, 80, 443):",
     };
     let text = vec![
-        Line::from(Span::styled(hint, Style::default().fg(Color::Gray))),
+        Line::from(Span::styled(
+            hint,
+            Style::default().fg(terminal_color(Color::Gray)),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled(
                 "HOST > ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(input, Style::default().fg(Color::White)),
-            Span::styled("_", Style::default().fg(Color::Red)),
+            Span::styled(input, Style::default().fg(terminal_color(Color::White))),
+            Span::styled("_", Style::default().fg(terminal_color(Color::Red))),
         ]),
     ];
     let widget = Paragraph::new(text).wrap(Wrap { trim: false }).block(
         Block::default()
             .borders(Borders::ALL)
             .title("Network Security Target")
-            .border_style(Style::default().fg(Color::Red)),
+            .border_style(Style::default().fg(terminal_color(Color::Red))),
     );
     frame.render_widget(widget, area);
 }
@@ -1226,11 +2049,11 @@ fn render_va_profile_select(frame: &mut ratatui::Frame<'_>, area: Rect, selected
         .map(|(index, profile)| {
             let style = if index == selected {
                 Style::default()
-                    .fg(Color::White)
-                    .bg(Color::Red)
+                    .fg(terminal_color(Color::White))
+                    .bg(terminal_color(Color::Red))
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(terminal_color(Color::White))
             };
             Line::from(Span::styled(format!("  {}. {profile}", index + 1), style))
         })
@@ -1241,7 +2064,7 @@ fn render_va_profile_select(frame: &mut ratatui::Frame<'_>, area: Rect, selected
                 Block::default()
                     .borders(Borders::ALL)
                     .title("Vulnerability Assessment Profile")
-                    .border_style(Style::default().fg(Color::Red)),
+                    .border_style(Style::default().fg(terminal_color(Color::Red))),
             )
             .wrap(Wrap { trim: false }),
         area,
@@ -1277,15 +2100,20 @@ fn render_va_prompt(
         AssessmentProfile::System => ("LOCAL", "System profile does not require a target."),
     };
     let text = vec![
-        Line::from(Span::styled(hint, Style::default().fg(Color::Gray))),
+        Line::from(Span::styled(
+            hint,
+            Style::default().fg(terminal_color(Color::Gray)),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled(
                 format!("{label} > "),
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(input, Style::default().fg(Color::White)),
-            Span::styled("_", Style::default().fg(Color::Red)),
+            Span::styled(input, Style::default().fg(terminal_color(Color::White))),
+            Span::styled("_", Style::default().fg(terminal_color(Color::Red))),
         ]),
     ];
     frame.render_widget(
@@ -1293,7 +2121,7 @@ fn render_va_prompt(
             Block::default()
                 .borders(Borders::ALL)
                 .title("Vulnerability Assessment Target")
-                .border_style(Style::default().fg(Color::Red)),
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
         ),
         area,
     );
@@ -1304,17 +2132,22 @@ fn render_header(frame: &mut ratatui::Frame<'_>, area: Rect, compact: bool) {
         let line = Line::from(vec![
             Span::styled(
                 "SILBER ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("SECURITY TOOLKIT v{VERSION}"),
-                Style::default().fg(Color::White),
+                Style::default().fg(terminal_color(Color::White)),
             ),
         ]);
         frame.render_widget(Paragraph::new(line), area);
     } else {
-        let banner = Paragraph::new(BANNER)
-            .style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD));
+        let banner = Paragraph::new(BANNER).style(
+            Style::default()
+                .fg(terminal_color(Color::Red))
+                .add_modifier(Modifier::BOLD),
+        );
         frame.render_widget(banner, area);
     }
 }
@@ -1326,26 +2159,34 @@ fn render_status_bar(
     mode: ExperienceMode,
 ) {
     let info_line = Line::from(vec![
-        Span::styled("Ver: ", Style::default().fg(Color::Gray)),
-        Span::styled(sys.version, Style::default().fg(Color::White)),
+        Span::styled("Ver: ", Style::default().fg(terminal_color(Color::Gray))),
+        Span::styled(
+            sys.version,
+            Style::default().fg(terminal_color(Color::White)),
+        ),
         Span::raw(" | "),
-        Span::styled("OS: ", Style::default().fg(Color::Gray)),
-        Span::styled(sys.platform.as_str(), Style::default().fg(Color::White)),
+        Span::styled("OS: ", Style::default().fg(terminal_color(Color::Gray))),
+        Span::styled(
+            sys.platform.as_str(),
+            Style::default().fg(terminal_color(Color::White)),
+        ),
         Span::raw(" | "),
-        Span::styled("Arch: ", Style::default().fg(Color::Gray)),
-        Span::styled(sys.arch, Style::default().fg(Color::White)),
+        Span::styled("Arch: ", Style::default().fg(terminal_color(Color::Gray))),
+        Span::styled(sys.arch, Style::default().fg(terminal_color(Color::White))),
         Span::raw(" | "),
-        Span::styled("Mode: ", Style::default().fg(Color::Gray)),
+        Span::styled("Mode: ", Style::default().fg(terminal_color(Color::Gray))),
         Span::styled(
             mode.as_str(),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(terminal_color(Color::Red))
+                .add_modifier(Modifier::BOLD),
         ),
     ]);
     let info = Paragraph::new(info_line).block(
         Block::default()
             .borders(Borders::ALL)
             .title("System Status")
-            .border_style(Style::default().fg(Color::Red)),
+            .border_style(Style::default().fg(terminal_color(Color::Red))),
     );
     frame.render_widget(info, area);
 }
@@ -1384,9 +2225,9 @@ fn render_menu(
                 format!("[{code}] {label:<26} {badge}")
             };
             let style = if badge == "[PENDING]" {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(terminal_color(Color::DarkGray))
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(terminal_color(Color::White))
             };
             ListItem::new(text).style(style)
         })
@@ -1396,15 +2237,60 @@ fn render_menu(
             Block::default()
                 .borders(Borders::ALL)
                 .title("Main Menu")
-                .border_style(Style::default().fg(Color::Red)),
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
         )
         .highlight_style(
             Style::default()
-                .bg(Color::Red)
-                .fg(Color::White)
+                .bg(terminal_color(Color::Red))
+                .fg(terminal_color(Color::White))
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_stateful_widget(list, area, state);
+}
+
+fn render_settings(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    selected: usize,
+    mode: ExperienceMode,
+    sys: &SystemInfo,
+) {
+    let options = [
+        format!("Experience mode: {} (Enter/m/Tab to cycle)", mode.as_str()),
+        format!(
+            "Application information: SILBER v{} on {} ({})",
+            sys.version,
+            sys.platform.as_str(),
+            sys.arch
+        ),
+        "Return to the main menu".to_string(),
+    ];
+    let lines = options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let style = if index == selected {
+                Style::default()
+                    .fg(terminal_color(Color::White))
+                    .bg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(terminal_color(Color::White))
+            };
+            Line::from(Span::styled(format!("  {option}"), style))
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Settings (Up/Down: select, Enter: activate, b: back)")
+                    .border_style(Style::default().fg(terminal_color(Color::Red))),
+            )
+            .wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn render_web_prompt(
@@ -1421,22 +2307,27 @@ fn render_web_prompt(
         ExperienceMode::Advanced => "Target URL (read-only GET, max 5 redirects, 45s budget):",
     };
     let text = vec![
-        Line::from(Span::styled(hint, Style::default().fg(Color::Gray))),
+        Line::from(Span::styled(
+            hint,
+            Style::default().fg(terminal_color(Color::Gray)),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled(
                 "URL > ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(input, Style::default().fg(Color::White)),
-            Span::styled("_", Style::default().fg(Color::Red)),
+            Span::styled(input, Style::default().fg(terminal_color(Color::White))),
+            Span::styled("_", Style::default().fg(terminal_color(Color::Red))),
         ]),
     ];
     let widget = Paragraph::new(text).wrap(Wrap { trim: false }).block(
         Block::default()
             .borders(Borders::ALL)
             .title("Web Security Target")
-            .border_style(Style::default().fg(Color::Red)),
+            .border_style(Style::default().fg(terminal_color(Color::Red))),
     );
     frame.render_widget(widget, area);
 }
@@ -1448,23 +2339,25 @@ fn render_running(frame: &mut ratatui::Frame<'_>, area: Rect, title: &str, tick:
         Line::from(vec![
             Span::styled(
                 format!("  {spinner} "),
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("Running {title}..."),
-                Style::default().fg(Color::White),
+                Style::default().fg(terminal_color(Color::White)),
             ),
         ]),
         Line::from(Span::styled(
             "  Executing bounded read-only checks. Press Esc to return to menu.",
-            Style::default().fg(Color::Gray),
+            Style::default().fg(terminal_color(Color::Gray)),
         )),
     ];
     let widget = Paragraph::new(text).block(
         Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .border_style(Style::default().fg(Color::Red)),
+            .border_style(Style::default().fg(terminal_color(Color::Red))),
     );
     frame.render_widget(widget, area);
 }
@@ -1480,13 +2373,15 @@ fn render_results(
         .iter()
         .map(|l| {
             let style = if l.starts_with("[ISSUE]") {
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(terminal_color(Color::Red))
+                    .add_modifier(Modifier::BOLD)
             } else if l.starts_with("[PASS]") {
-                Style::default().fg(Color::White)
+                Style::default().fg(terminal_color(Color::White))
             } else if l.starts_with("[NOT_EVALUATED]") {
-                Style::default().fg(Color::Gray)
+                Style::default().fg(terminal_color(Color::Gray))
             } else {
-                Style::default().fg(Color::White)
+                Style::default().fg(terminal_color(Color::White))
             };
             Line::from(Span::styled(l.as_str(), style))
         })
@@ -1498,7 +2393,7 @@ fn render_results(
             Block::default()
                 .borders(Borders::ALL)
                 .title(title)
-                .border_style(Style::default().fg(Color::Red)),
+                .border_style(Style::default().fg(terminal_color(Color::Red))),
         );
     frame.render_widget(widget, area);
 }
@@ -1550,6 +2445,36 @@ mod tests {
     }
 
     #[test]
+    fn settings_menu_opens_and_cycles_the_active_experience_mode() {
+        let mut screen = Screen::Menu;
+        let mut status = String::new();
+        assert!(!handle_menu_selection(
+            "08",
+            ExperienceMode::Beginner,
+            &mut screen,
+            &mut status
+        ));
+        assert!(matches!(screen, Screen::Settings { selected: 0 }));
+
+        let mut mode = ExperienceMode::Beginner;
+        cycle_experience_mode(&mut mode, &mut status);
+        assert_eq!(mode, ExperienceMode::Intermediate);
+        assert!(status.contains("Intermediate"));
+    }
+
+    #[test]
+    fn control_c_is_recognized_for_clean_terminal_shutdown() {
+        assert!(is_control_c(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!is_control_c(KeyCode::Char('c'), KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn no_color_fallback_uses_terminal_defaults() {
+        assert_eq!(color_for_terminal(Color::Red, true), Color::Reset);
+        assert_eq!(color_for_terminal(Color::Red, false), Color::Red);
+    }
+
+    #[test]
     fn module_badges_reflect_registry_readiness() {
         let registry = ModuleRegistry::with_defaults();
         assert_eq!(module_badge(&registry, "01"), "[READY]");
@@ -1557,8 +2482,146 @@ mod tests {
         assert_eq!(module_badge(&registry, "03"), "[READY]");
         assert_eq!(module_badge(&registry, "04"), "[READY]");
         assert_eq!(module_badge(&registry, "05"), "[READY]");
-        assert_eq!(module_badge(&registry, "06"), "[PENDING]");
+        assert_eq!(module_badge(&registry, "06"), "[READY]");
         assert_eq!(module_badge(&registry, "00"), "");
+    }
+
+    #[test]
+    fn learning_menu_item_opens_the_background_loading_state() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let mut screen = Screen::Menu;
+        let mut status = String::new();
+        assert!(!handle_menu_selection_with_learning_loader(
+            "06",
+            ExperienceMode::Beginner,
+            &mut screen,
+            &mut status,
+            move || Screen::LearningLoading { rx },
+        ));
+        assert!(matches!(screen, Screen::LearningLoading { .. }));
+        assert!(status.contains("offline Learning Lab"));
+    }
+
+    #[test]
+    fn learning_lesson_selection_and_quiz_answer_transitions_are_validated() {
+        let screen = open_learning_lesson(Vec::new(), 0);
+        assert!(matches!(
+            screen,
+            Screen::LearningDetails {
+                selected: 0,
+                scroll: 0,
+                ..
+            }
+        ));
+
+        let screen = start_learning_quiz(Vec::new(), 0);
+        let Screen::LearningQuiz {
+            lesson_id,
+            answers,
+            selected_choice,
+            ..
+        } = screen
+        else {
+            panic!("lesson opens its quiz");
+        };
+        assert_eq!(lesson_id, LessonId::NetworkingBasics);
+        assert!(answers.is_empty());
+        assert_eq!(selected_choice, 0);
+
+        let mut answers = Vec::new();
+        assert!(!add_learning_answer(lesson_id, &mut answers, 0).expect("first choice accepted"));
+        assert!(add_learning_answer(lesson_id, &mut answers, 99).is_err());
+        assert!(add_learning_answer(lesson_id, &mut answers, 1).expect("final choice accepted"));
+        let result = learning_lab::grade_quiz(lesson_id, &answers).expect("quiz grades");
+        assert_eq!(result.score_percent, 100);
+    }
+
+    #[test]
+    fn learning_progress_has_an_explicit_empty_state() {
+        let lines = learning_progress_lines(&[]);
+        assert!(lines[0].contains("No learning progress saved"));
+        assert!(lines.iter().any(|line| line.contains("complete its quiz")));
+    }
+
+    #[test]
+    fn learning_quiz_view_exposes_choices_but_not_answer_feedback() {
+        let (prompt, choices) =
+            learning_quiz_view_data(LessonId::NetworkingBasics, 0).expect("question exists");
+        let rendered = format!("{prompt} {}", choices.join(" "));
+        assert!(rendered.contains("What does an IP address"));
+        assert!(!rendered.contains("Correct answer:"));
+        assert!(!rendered.contains("Explanation:"));
+        assert!(learning_quiz_view_data(LessonId::NetworkingBasics, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn learning_load_errors_transition_to_a_visible_error_screen() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("corrupt learning record".to_string()))
+            .expect("error result queues");
+        let mut screen = Screen::LearningLoading { rx };
+        let mut status = String::new();
+        poll_learning_loading(&mut screen, &mut status);
+        assert!(matches!(
+            screen,
+            Screen::Results {
+                title,
+                lines,
+                ..
+            } if title == "Learning Lab Error"
+                && lines[0].contains("corrupt learning record")
+        ));
+        assert!(status.contains("load failed"));
+    }
+
+    #[test]
+    fn learning_storage_load_and_save_workers_run_off_the_ui_thread() {
+        let temp = TempDir::new();
+        let path = temp.database();
+        let mut screen = start_learning_load_with_path(Ok(path.clone()));
+        assert!(matches!(screen, Screen::LearningLoading { .. }));
+        let mut status = String::new();
+        for _ in 0..200 {
+            poll_learning_loading(&mut screen, &mut status);
+            if !matches!(screen, Screen::LearningLoading { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(
+            screen,
+            Screen::LearningHome { progress, .. } if progress.is_empty()
+        ));
+        assert!(status.contains("No learning progress"));
+
+        let lines = vec!["Score: 100% (2/2)".to_string()];
+        let mut screen = start_learning_save_with_path(
+            Ok(path.clone()),
+            Vec::new(),
+            LessonId::NetworkingBasics,
+            0,
+            100,
+            lines,
+        );
+        assert!(matches!(screen, Screen::LearningSaving { .. }));
+        for _ in 0..200 {
+            poll_learning_saving(&mut screen, &mut status);
+            if !matches!(screen, Screen::LearningSaving { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(
+            screen,
+            Screen::LearningFeedback { lines, progress, .. }
+                if lines.iter().any(|line| line.contains("Progress saved"))
+                    && progress.len() == 1
+        ));
+        assert_eq!(
+            load_learning_progress_from(&path).expect("saved progress reloads")[0].attempt_count,
+            1
+        );
     }
 
     #[test]

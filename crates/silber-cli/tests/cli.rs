@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -45,6 +46,24 @@ fn silber_with_database(args: &[&str], database: &std::path::Path) -> Output {
         .env("SILBER_DATABASE_PATH", database)
         .output()
         .expect("silber binary should run")
+}
+
+fn silber_with_input(args: &[&str], database: &std::path::Path, input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_silber"))
+        .args(args)
+        .env("SILBER_DATABASE_PATH", database)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("silber binary should run");
+    child
+        .stdin
+        .take()
+        .expect("child stdin is piped")
+        .write_all(input)
+        .expect("input reaches CLI");
+    child.wait_with_output().expect("CLI process exits")
 }
 
 fn stdout(output: &Output) -> String {
@@ -246,7 +265,7 @@ fn cli_exit_codes_for_argument_and_file_errors() {
 }
 
 #[test]
-fn status_lists_implemented_modules_as_ready_and_others_pending() {
+fn status_lists_all_implemented_modules_as_ready() {
     let out = silber(&["status"]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     let text = stdout(&out);
@@ -255,7 +274,7 @@ fn status_lists_implemented_modules_as_ready_and_others_pending() {
     assert!(text.contains("Network Security (Ready)"));
     assert!(text.contains("Information Gathering (Ready)"));
     assert!(text.contains("Vulnerability Assessment (Ready)"));
-    assert!(text.contains("Security Learning Lab (PendingImplementation)"));
+    assert!(text.contains("Security Learning Lab (Ready)"));
 }
 
 #[test]
@@ -587,4 +606,64 @@ fn history_shows_empty_state_and_rejects_missing_assessment_id() {
     let missing = silber_with_database(&["history", "not-a-real-id"], &database);
     assert_eq!(missing.status.code(), Some(1));
     assert!(stderr(&missing).contains("assessment ID was not found"));
+}
+
+#[test]
+fn learning_commands_are_offline_and_practice_progress_persists_without_assessments() {
+    let temp = TempDir::new();
+    let database = temp.database();
+
+    let list = silber_with_database(&["learn", "list"], &database);
+    assert_eq!(list.status.code(), Some(0), "stderr: {}", stderr(&list));
+    assert!(stdout(&list).contains("networking-basics | Beginner"));
+    assert!(stdout(&list).contains("risk-and-evidence | Advanced"));
+
+    let show = silber_with_database(&["learn", "show", "dns-fundamentals"], &database);
+    assert_eq!(show.status.code(), Some(0), "stderr: {}", stderr(&show));
+    assert!(stdout(&show).contains("DNS Fundamentals"));
+    assert!(!stdout(&show).contains("Correct answer:"));
+    assert!(!stdout(&show).contains("Explanation:"));
+
+    let practice = silber_with_input(
+        &["learn", "practice", "networking-basics"],
+        &database,
+        b"invalid\n1\n2\n",
+    );
+    assert_eq!(
+        practice.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&practice)
+    );
+    assert!(stdout(&practice).contains("Invalid choice"));
+    assert!(stdout(&practice).contains("Score: 100% (2/2)"));
+    assert!(stdout(&practice).contains("Progress saved"));
+
+    let progress = silber_with_database(&["learn", "progress"], &database);
+    assert_eq!(
+        progress.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&progress)
+    );
+    assert!(stdout(&progress).contains("networking-basics"));
+    assert!(stdout(&progress).contains("attempts: 1"));
+    assert!(stdout(&progress).contains("best: 100%"));
+
+    let history = silber_with_database(&["history"], &database);
+    assert_eq!(
+        history.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&history)
+    );
+    assert!(stdout(&history).contains("No saved assessments found."));
+}
+
+#[test]
+fn learning_cli_rejects_unknown_lesson_ids() {
+    let temp = TempDir::new();
+    let output = silber_with_database(&["learn", "show", "../../not-a-lesson"], &temp.database());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("unknown Learning Lab lesson ID"));
 }

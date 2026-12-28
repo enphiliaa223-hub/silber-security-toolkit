@@ -142,6 +142,71 @@ impl LearningMode {
     }
 }
 
+/// Stable identifiers for the built-in offline Learning Lab lessons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LessonId {
+    NetworkingBasics,
+    DnsFundamentals,
+    HttpAndHttps,
+    TlsTrustAndCertificates,
+    WebSecurityHeaders,
+    AuthenticationAndAuthorization,
+    SecureConfigurationReview,
+    DefensiveIncidentAnalysis,
+    RiskAndEvidence,
+}
+
+pub const LEARNING_PASSING_SCORE_PERCENT: u8 = 70;
+
+impl LessonId {
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::NetworkingBasics,
+            Self::DnsFundamentals,
+            Self::HttpAndHttps,
+            Self::TlsTrustAndCertificates,
+            Self::WebSecurityHeaders,
+            Self::AuthenticationAndAuthorization,
+            Self::SecureConfigurationReview,
+            Self::DefensiveIncidentAnalysis,
+            Self::RiskAndEvidence,
+        ]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NetworkingBasics => "networking-basics",
+            Self::DnsFundamentals => "dns-fundamentals",
+            Self::HttpAndHttps => "http-and-https",
+            Self::TlsTrustAndCertificates => "tls-trust-and-certificates",
+            Self::WebSecurityHeaders => "web-security-headers",
+            Self::AuthenticationAndAuthorization => "authentication-and-authorization",
+            Self::SecureConfigurationReview => "secure-configuration-review",
+            Self::DefensiveIncidentAnalysis => "defensive-incident-analysis",
+            Self::RiskAndEvidence => "risk-and-evidence",
+        }
+    }
+}
+
+impl std::fmt::Display for LessonId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for LessonId {
+    type Err = ();
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::all()
+            .iter()
+            .copied()
+            .find(|lesson_id| lesson_id.as_str() == value)
+            .ok_or(())
+    }
+}
+
 /// Canonical identifiers for SILBER security modules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,6 +304,19 @@ mod tests {
     #[test]
     fn module_ids_cover_all_six_core_modules() {
         assert_eq!(ModuleId::all().len(), 6);
+    }
+
+    #[test]
+    fn lesson_ids_are_stable_unique_and_parse_canonically() {
+        let ids = LessonId::all();
+        let unique: std::collections::HashSet<_> = ids.iter().map(|id| id.as_str()).collect();
+        assert_eq!(ids.len(), 9);
+        assert_eq!(unique.len(), ids.len());
+        for id in ids {
+            assert_eq!(id.as_str().parse::<LessonId>(), Ok(*id));
+        }
+        assert!("NETWORKING-BASICS".parse::<LessonId>().is_err());
+        assert!("unknown-lesson".parse::<LessonId>().is_err());
     }
 
     #[test]

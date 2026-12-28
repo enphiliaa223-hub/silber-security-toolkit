@@ -1,5 +1,13 @@
 # SILBER Security Toolkit — Security Audit
 
+## 1.0.0-rc.1 Public-Release Preparation Review
+- Reviewed the 12 reachable commits, tracked file inventory, pending source diff, `.gitignore`, MIT `LICENSE`, `CONTRIBUTING.md`, README, and existing audit notes before repository visibility changes.
+- Heuristic scans of committed history and the current diff found no PEM private-key blocks, common GitHub/AWS/Slack token shapes, common literal credential assignments, or the local developer workspace path. No database, environment, key, certificate, or log files are tracked in the current history.
+- `temp.txt` exists only as a locally ignored file and is not tracked or included in the pending diff.
+- A Cargo metadata inventory found 347 locked third-party packages, all with declared license expressions. This is metadata inventory only, not a legal compatibility opinion.
+- A dedicated secret scanner is not installed, and GitHub Secret Scanning was not enabled for the private repository at audit time. Pattern checks are not a guarantee that every credential format or historical secret is absent; this limitation is recorded for the owner.
+- No history rewrite was performed. No credential rotation was indicated by this scan.
+
 ## Phase 2C — Network Security (Independent Read-Only Audit)
 Scope: `crates/silber-core/src/network.rs`, `crates/silber-cli/src/main.rs` (`NetworkCommands`, `run_network`), `crates/silber-tui/src/lib.rs` (`NetworkPrompt`, `start_network_check`).
 

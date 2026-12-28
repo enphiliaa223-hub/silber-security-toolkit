@@ -11,11 +11,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0-rc.1"
 edition = "2021"
 license = "MIT"
 authors = ["SILBER Security Toolkit Contributors"]
-description = "Open-source cross-platform cybersecurity toolkit and learning environment"
+description = "Defensive cybersecurity toolkit and interactive terminal environment"
 
 [workspace.dependencies]
 axum = "0.8"
