@@ -1,5 +1,11 @@
 # SILBER Security Toolkit — Changelog
 
+## Phase — Milestone B: Reporting Security & Completeness
+- Neutralized CSV spreadsheet formula prefixes and retained CSV quote escaping.
+- Expanded HTML reports to render assessment findings, severity, evidence, explanation, remediation, and known limitations.
+- Added format-specific HTML and CSV tests.
+- Verified 59 workspace tests and strict Clippy with no warnings.
+
 ## Phase 2C — Network Security
 - Added `crates/silber-core/src/network.rs` (`NetworkSecurityModule`, `validate_host`, `parse_ports`, `check_network`, `check_network_with_timeout`) with bounded DNS resolution, max 16 TCP ports, per-port timeout (`2s`), and 15s `NETWORK_BUDGET`.
 - Registered `pub mod network;` and `NetworkSecurityModule` in `crates/silber-core/src/lib.rs`, marking `ModuleId::NetworkSecurity` as `ModuleStatus::Ready`.

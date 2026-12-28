@@ -14,5 +14,6 @@
 - `cargo clippy --workspace --all-targets --offline -- -D warnings`: **PASS** (exit code 0)
 
 ## Current verification
-- Independent workspace run: **56 tests passed**, 0 failed (Windows x86_64).
+- Independent workspace run: **59 tests passed**, 0 failed (Windows x86_64).
+- Milestone B report suite: **4 tests passed**, 0 failed.
 - Earlier reports claiming 57 tests or an inaccurate module Ready count are superseded by this result.

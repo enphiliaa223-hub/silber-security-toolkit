@@ -67,14 +67,36 @@ impl AssessmentReport {
     }
 
     fn render_html(&self) -> String {
-        format!(
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{}</title></head><body><h1>{}</h1><p>Platform: {} | Scope: {} | Findings: {}</p></body></html>",
+        let mut out = format!(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{}</title></head><body><h1>{}</h1><p><strong>Timestamp:</strong> {} | <strong>Platform:</strong> {} | <strong>Scope:</strong> {}</p>",
             escape_html(&self.assessment_name),
             escape_html(&self.assessment_name),
+            escape_html(&self.timestamp.to_rfc3339()),
             escape_html(&self.platform),
-            escape_html(&self.authorized_scope),
-            self.findings.len()
-        )
+            escape_html(&self.authorized_scope)
+        );
+        out.push_str(&format!("<h2>Findings ({})</h2>", self.findings.len()));
+        for finding in &self.findings {
+            out.push_str("<article>");
+            out.push_str(&format!(
+                "<h3>{} ({})</h3><p><strong>Evidence:</strong> {}</p><p><strong>Explanation:</strong> {}</p><p><strong>Remediation:</strong> {}</p>",
+                escape_html(&finding.title),
+                escape_html(finding.severity.as_str()),
+                escape_html(&finding.evidence),
+                escape_html(&finding.explanation),
+                escape_html(&finding.remediation)
+            ));
+            out.push_str("</article>");
+        }
+        if !self.known_limitations.is_empty() {
+            out.push_str("<h2>Known Limitations</h2><ul>");
+            for limitation in &self.known_limitations {
+                out.push_str(&format!("<li>{}</li>", escape_html(limitation)));
+            }
+            out.push_str("</ul>");
+        }
+        out.push_str("</body></html>");
+        out
     }
 
     fn render_csv(&self) -> String {
@@ -82,11 +104,11 @@ impl AssessmentReport {
         for f in &self.findings {
             out.push_str(&format!(
                 "\"{}\",\"{:?}\",\"{}\",\"{}\",\"{}\"\n",
-                f.title.replace('"', "\"\""),
+                escape_csv_field(&f.title),
                 f.severity,
-                f.evidence.replace('"', "\"\""),
-                f.explanation.replace('"', "\"\""),
-                f.remediation.replace('"', "\"\"")
+                escape_csv_field(&f.evidence),
+                escape_csv_field(&f.explanation),
+                escape_csv_field(&f.remediation)
             ));
         }
         out
@@ -99,6 +121,19 @@ fn escape_html(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+fn escape_csv_field(input: &str) -> String {
+    let mut safe = input.to_string();
+    let first = safe
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .as_bytes()
+        .first()
+        .copied();
+    if matches!(first, Some(b'=') | Some(b'+') | Some(b'-') | Some(b'@')) {
+        safe.insert(0, '\'');
+    }
+    safe.replace('"', "\"\"")
 }
 
 #[cfg(test)]
@@ -139,5 +174,62 @@ mod tests {
             .render(ReportFormat::Csv)
             .unwrap()
             .contains("title,severity,evidence,explanation,remediation"));
+    }
+
+    #[test]
+    fn html_report_includes_findings_and_known_limitations() {
+        let report = AssessmentReport {
+            assessment_name: "Baseline <Check>".to_string(),
+            timestamp: Utc::now(),
+            platform: "Windows".to_string(),
+            authorized_scope: "localhost".to_string(),
+            analysis_methods: vec!["passive".to_string()],
+            findings: vec![Finding {
+                title: "Header & Exposure".to_string(),
+                severity: Severity::Medium,
+                evidence: "Missing <header>".to_string(),
+                explanation: "Response omitted the header".to_string(),
+                remediation: "Add & test the header".to_string(),
+            }],
+            known_limitations: vec!["Passive only".to_string()],
+        };
+
+        let html = report.render(ReportFormat::Html).unwrap();
+        assert!(html.contains("<h1>Baseline &lt;Check&gt;</h1>"));
+        assert!(html.contains("Header &amp; Exposure (Medium)"));
+        assert!(html.contains("Missing &lt;header&gt;"));
+        assert!(html.contains("Add &amp; test the header"));
+        assert!(html.contains("<h2>Known Limitations</h2>"));
+    }
+
+    #[test]
+    fn csv_report_neutralizes_formula_prefixes_and_quotes_fields() {
+        let report = AssessmentReport {
+            assessment_name: "Formula Test".to_string(),
+            timestamp: Utc::now(),
+            platform: "Test".to_string(),
+            authorized_scope: "localhost".to_string(),
+            analysis_methods: vec![],
+            findings: vec![Finding {
+                title: "=SUM(1,1)".to_string(),
+                severity: Severity::High,
+                evidence: "+cmd \"quoted\"".to_string(),
+                explanation: "  -danger".to_string(),
+                remediation: "@HYPERLINK(\"x\")".to_string(),
+            }],
+            known_limitations: vec![],
+        };
+
+        let csv = report.render(ReportFormat::Csv).unwrap();
+        assert!(csv.contains("\"'=SUM(1,1)\","));
+        assert!(csv.contains("\"'+cmd \"\"quoted\"\"\""));
+        assert!(csv.contains("\"'  -danger\""));
+        assert!(csv.contains("\"'@HYPERLINK(\"\"x\"\")\""));
+    }
+
+    #[test]
+    fn csv_escape_preserves_normal_text() {
+        assert_eq!(escape_csv_field("normal text"), "normal text");
+        assert_eq!(escape_csv_field("a\"b"), "a\"\"b");
     }
 }
